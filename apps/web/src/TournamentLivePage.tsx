@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Locale } from "./i18n";
 import { PlayerPublicHeader } from "./PlayerPublicChrome";
 import "./TournamentLivePage.css";
+import { publicBlockMatchesCourt, publicCourtLabel, publicEncounterStatus, publicParallelCourtPeak } from "./PublicTeamSchedule";
 
 type Go = (path: string) => void;
 type View = "overview" | "schedule" | "groups" | "results";
@@ -75,15 +76,25 @@ function scoreParts(result: any): string {
 function scoreSets(result: any) {
   return asList(result?.sets).filter(set => set && set.scoreA != null && set.scoreB != null).map((set:any) => `${set.scoreA}-${set.scoreB}`);
 }
-function ScheduleRow({ block, locale }: { block: MatchBlock; locale: Locale }) {
+function ScheduleRow({ block, locale, format }: { block: MatchBlock; locale: Locale; format?: any }) {
   const first = block.first;
+  const peak = block.team ? publicParallelCourtPeak(block.rows) : 1;
+  const status = block.team ? publicEncounterStatus(block.rows) : String(first.status ?? "");
   const label = first.sideA && first.sideB ? `${first.sideA}  vs  ${first.sideB}` : text(first.sideA ?? first.roundLabel ?? first.categoryName);
   return <div className="tl4-schedule-row">
-    <div className="tl4-time"><strong>{localTime(block.startAt,locale)}</strong><span>{text(first.court)}</span></div>
+    <div className="tl4-time"><strong>{localTime(block.startAt,locale)}</strong><span>{publicCourtLabel(block.rows,locale)}</span></div>
     <div className="tl4-schedule-main"><strong>{label}</strong><span>{text(first.categoryName)}{first.groupName ? ` · ${tr(locale,"Grupo","Group")} ${first.groupName}` : first.roundLabel ? ` · ${first.roundLabel}` : ""}</span>
-      {block.team && block.rows.length > 1 ? <small>{block.rows.length} {tr(locale,"partidos del encuentro","matches in encounter")}</small> : null}
+      {block.team && block.rows.length > 1 ? <>
+        <small>{block.rows.length} {tr(locale,"partidos previstos","scheduled matches")}{peak>1?` · ${peak} ${tr(locale,"simultáneos","simultaneous")}`:""}</small>
+        <details className="tl4-encounter-detail"><summary>{tr(locale,"Ver detalle de partidos","View match details")}</summary>
+          <div className="tl4-encounter-rubbers">{block.rows.map((row,i)=>{
+            const definition=asList(format?.encounter?.rubbers).find(r=>r.order!=null && row.rubberOrder!=null && Number(r.order)===Number(row.rubberOrder));
+            return <div key={String(row.id??i)}><span>{localTime(count(row.startAt),locale)} · {publicCourtLabel([row],locale)}</span><strong>{text(row.rubberLabel??row.rubberCode??row.rubberKey,`${tr(locale,"Partido","Match")} ${i+1}`)}</strong>{definition?.play==="if_tied"?<small>{tr(locale,"Solo si hay empate","Only if tied")}</small>:null}{row.status==="cancelled"?<small>{tr(locale,"No se disputa","Not played")}</small>:null}</div>;
+          })}</div>
+        </details>
+      </> : null}
     </div>
-    <span className={`tl4-status ${String(first.status ?? "")}`}>{String(first.status) === "completed" ? tr(locale,"Finalizado","Final") : String(first.status) === "cancelled" ? tr(locale,"Cancelado","Cancelled") : ""}</span>
+    <span className={`tl4-status ${status}`}>{status === "completed" ? tr(locale,"Finalizado","Final") : status === "cancelled" ? tr(locale,"Cancelado","Cancelled") : ""}</span>
   </div>;
 }
 function TeamScore({result,locale}:{result:any;locale:Locale}) {
@@ -106,12 +117,12 @@ function ResultRow({result,locale,team=false}:{result:any;locale:Locale;team?:bo
 }
 
 type GroupRecord = { categoryId: string; groupId: string; groupName: string; rows: any[] };
-function GroupTable({ group, record, locale }: { group: any; record?: GroupRecord; locale: Locale }) {
+function GroupTable({ group, record, locale, team, teams = [], blocks = [] }: { group: any; record?: GroupRecord; locale: Locale; team?: any; teams?: any[]; blocks?: MatchBlock[] }) {
   const rows = asList(record?.rows);
   const entries = asList(group.entries);
   const records = rows.length ? rows : entries.map((entry:any,i:number)=>({ entryId: entry.id, name: entry.name, position: i+1 }));
   const hasStandings = rows.length > 0;
-  return <div className="tl4-group"><div className="tl4-group-header"><strong>{tr(locale,"Grupo","Group")} {text(group.name)}</strong><span>{entries.length || records.length} {tr(locale,"participantes","entries")}</span></div>
+  return <div className="tl4-group"><div className="tl4-group-header"><strong>{tr(locale,"Grupo","Group")} {text(group.name)}</strong><span>{entries.length || records.length} {team?tr(locale,"equipos","teams"):tr(locale,"participantes","entries")}</span></div>
     <div className="tl4-table-scroll"><table className="tl4-table"><thead><tr><th title={tr(locale,"Posición","Position")}>#</th><th>{tr(locale,"Jugador / pareja / equipo","Player / pair / team")}</th><th title={tr(locale,"Partidos jugados","Played")}>PJ</th><th title={tr(locale,"Ganados","Won")}>G</th><th title={tr(locale,"Perdidos","Lost")}>P</th><th title={tr(locale,"Puntos a favor","Points for")}>PF</th><th title={tr(locale,"Puntos en contra","Points against")}>PC</th><th title={tr(locale,"Diferencia","Difference")}>+/-</th></tr></thead>
     <tbody>{records.map((r:any,i:number)=>{
       // Respect official published order and statistics. No invented standings or scores.
@@ -121,6 +132,14 @@ function GroupTable({ group, record, locale }: { group: any; record?: GroupRecor
       return <tr key={String(r.entryId ?? i)}><td>{hasStandings ? number(r.position ?? i+1) : "—"}</td><td className="tl4-entry-name">{text(r.name ?? r.entryName ?? entries.find((e:any)=>same(e.id,r.entryId))?.name)}</td><td>{number(r.played ?? r.matchesPlayed)}</td><td>{number(r.wins ?? r.won)}</td><td>{number(r.losses ?? r.lost)}</td><td>{number(pf)}</td><td>{number(pc)}</td><td>{number(diff)}</td></tr>;
     })}</tbody></table></div>
     {!hasStandings ? <p className="tl4-hint">{tr(locale,"Posiciones y estadísticas pendientes de publicación.","Standings and statistics have not been published yet.")}</p> : null}
+    {team ? <details className="tl4-group-details"><summary>{tr(locale,"Ver planteles y enfrentamientos","View rosters and encounters")}</summary>
+      <div className="tl4-group-rosters">{entries.map(entry=>{
+        const roster=asList(teams.find(t=>same(t.id,entry.id)&&same(t.categoryId,team.categoryId))?.roster);
+        return <div key={String(entry.id)}><strong>{text(entry.name)}</strong><span>{roster.length?roster.map(m=>text(m.name)).join(" · "):tr(locale,"Plantel no publicado","Roster not published")}</span></div>;
+      })}</div>
+      <h4>{tr(locale,"Enfrentamientos del grupo","Group encounters")}</h4>
+      {blocks.length?blocks.map(block=><ScheduleRow key={block.id} block={block} locale={locale} format={team.format}/>):<p className="tl4-hint">{tr(locale,"Cronograma del grupo pendiente de publicación.","Group schedule not published yet.")}</p>}
+    </details>:null}
   </div>;
 }
 
@@ -215,12 +234,14 @@ export function TournamentLivePage({ slug, locale, go, authenticated = false, on
     return scheduleSource.filter(row=>{
       if(categoryId&&!same(row.categoryId,categoryId))return false;
       if(teamId&&![row.entryAId,row.entryBId].some(id=>same(id,teamId)))return false;
-      if(court&&String(row.court??"").match(/\d+/)?.[0]!==court)return false;
       if(needle&&!`${row.sideA??""} ${row.sideB??""} ${row.categoryName??""}`.toLowerCase().includes(needle)&&![row.entryAId,row.entryBId].some(id=>matchingTeams.has(String(id))))return false;
       return true;
     });
-  },[scheduleSource,categoryId,teamId,player,court,teams]);
-  const scheduleBlocks=useMemo(()=>blockSchedule(filteredSchedule),[filteredSchedule]);
+  },[scheduleSource,categoryId,teamId,player,teams]);
+  // Filter whole encounters, never individual rubbers: selecting the second court
+  // must retain the start time, both courts and every match in the series.
+  const scheduleBlocks=useMemo(()=>blockSchedule(filteredSchedule).filter(block=>publicBlockMatchesCourt(block.rows,court)),[filteredSchedule,court]);
+  const allScheduleBlocks=useMemo(()=>blockSchedule(scheduleSource),[scheduleSource]);
   const scheduleDays=useMemo(()=>{
     const days=new Map<string,MatchBlock[]>();
     for(const b of scheduleBlocks){const key=dateKey(b.startAt);days.set(key,[...(days.get(key)??[]),b]);}
@@ -258,17 +279,17 @@ export function TournamentLivePage({ slug, locale, go, authenticated = false, on
     {activeView!=="overview"?<section className="tl4-filters" aria-label={tr(locale,"Filtrar contenido","Filter content")}><label><span>{tr(locale,"Categoría","Category")}</span><select value={categoryId} onChange={(e:any)=>setCategoryId(e.target.value)}><option value="">{tr(locale,"Todas las categorías","All categories")}</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>{activeView==="schedule"?<><label><span>{tr(locale,"Jugador o pareja","Player or pair")}</span><input value={player} onChange={(e:any)=>setPlayer(e.target.value)} placeholder={tr(locale,"Buscar nombre…","Search name…")}/></label>{teams.length?<label><span>{tr(locale,"Equipo","Team")}</span><select value={teamId} onChange={(e:any)=>setTeamId(e.target.value)}><option value="">{tr(locale,"Todos los equipos","All teams")}</option>{teams.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>:null}<label><span>{tr(locale,"Cancha","Court")}</span><select value={court} onChange={(e:any)=>setCourt(e.target.value)}><option value="">{tr(locale,"Todas las canchas","All courts")}</option>{courts.map(c=><option key={c} value={c}>{tr(locale,"Cancha","Court")} {c}</option>)}</select></label></>:null}</section>:null}
     {activeView==="overview"?<div className="tl4-overview">
       <div className="tl4-overview-stats"><div><strong>{categories.length}</strong><span>{tr(locale,"Categorías","Categories")}</span></div><div><strong>{blockSchedule(scheduleSource).length}</strong><span>{tr(locale,"Enfrentamientos programados","Scheduled encounters")}</span></div><div><strong>{totalPublished}</strong><span>{tr(locale,"Resultados publicados","Published results")}</span></div></div>
-      <div className="tl4-two-col"><section className="tl4-panel"><header><h3>{tr(locale,"En curso o pendientes","In progress or pending")}</h3></header>{current.length?current.map(b=><ScheduleRow block={b} locale={locale} key={b.id}/>):<p className="tl4-hint">{tr(locale,"No hay partidos en curso.","No matches in progress.")}</p>}</section><section className="tl4-panel"><header><h3>{tr(locale,"Próximos partidos","Upcoming matches")}</h3><button type="button" className="tl4-text-action" onClick={()=>setView("schedule")}>{tr(locale,"Ver cronograma","View schedule")}</button></header>{upcoming.length?upcoming.map(b=><ScheduleRow block={b} locale={locale} key={b.id}/>):<p className="tl4-hint">{tr(locale,"No hay próximos partidos programados.","No upcoming matches scheduled.")}</p>}</section></div>
+      <div className="tl4-two-col"><section className="tl4-panel"><header><h3>{tr(locale,"En curso o pendientes","In progress or pending")}</h3></header>{current.length?current.map(b=><ScheduleRow block={b} locale={locale} key={b.id} format={teamByCategory.get(String(b.first.categoryId))?.format}/>):<p className="tl4-hint">{tr(locale,"No hay partidos en curso.","No matches in progress.")}</p>}</section><section className="tl4-panel"><header><h3>{tr(locale,"Próximos partidos","Upcoming matches")}</h3><button type="button" className="tl4-text-action" onClick={()=>setView("schedule")}>{tr(locale,"Ver cronograma","View schedule")}</button></header>{upcoming.length?upcoming.map(b=><ScheduleRow block={b} locale={locale} key={b.id} format={teamByCategory.get(String(b.first.categoryId))?.format}/>):<p className="tl4-hint">{tr(locale,"No hay próximos partidos programados.","No upcoming matches scheduled.")}</p>}</section></div>
       <div className="tl4-quick-actions"><button type="button" onClick={()=>setView("groups")}>{tr(locale,"Ver posiciones por grupo","View group standings")} <span>↗</span></button><button type="button" onClick={()=>setView("results")}>{tr(locale,"Ver resultados y finales","View results and finals")} <span>↗</span></button></div>
     </div>:null}
-    {activeView==="schedule"?<div className="tl4-panel tl4-schedule-panel"><div className="tl4-panel-title"><h3>{tr(locale,"Por jornada","By day")}</h3><span>{scheduleBlocks.length} {tr(locale,"enfrentamientos","encounters")}</span></div>{scheduleDays.length?<><div className="tl4-day-tabs" role="group" aria-label={tr(locale,"Seleccionar jornada","Select day")}>{scheduleDays.map(([day,blocks])=><button type="button" className={day===selectedDay?"is-active":""} key={day} onClick={()=>{setActiveDay(day);setShowAllSchedule(false);}}><strong>{blocks[0] ? localDate(blocks[0].startAt,locale) : day}</strong><small>{blocks.length} {tr(locale,"partidos","matches")}</small></button>)}</div><div className="tl4-schedule-list">{visibleDayBlocks.map((b,i)=><ScheduleRow block={b} locale={locale} key={`${b.id}-${i}`}/>)}</div>{dayBlocks.length>visibleDayBlocks.length?<button className="tl4-more" onClick={()=>setShowAllSchedule(true)}>{tr(locale,`Ver los ${dayBlocks.length-16} restantes`,`Show ${dayBlocks.length-16} more`)} ↓</button>:null}{showAllSchedule&&dayBlocks.length>16?<button className="tl4-more" onClick={()=>setShowAllSchedule(false)}>{tr(locale,"Mostrar menos","Show less")} ↑</button>:null}</>:<p className="tl4-hint">{tr(locale,"No hay enfrentamientos para estos filtros.","No matches for these filters.")}</p>}</div>:null}
+    {activeView==="schedule"?<div className="tl4-panel tl4-schedule-panel"><div className="tl4-panel-title"><h3>{tr(locale,"Por jornada","By day")}</h3><span>{scheduleBlocks.length} {tr(locale,"enfrentamientos","encounters")}</span></div>{scheduleDays.length?<><div className="tl4-day-tabs" role="group" aria-label={tr(locale,"Seleccionar jornada","Select day")}>{scheduleDays.map(([day,blocks])=><button type="button" className={day===selectedDay?"is-active":""} key={day} onClick={()=>{setActiveDay(day);setShowAllSchedule(false);}}><strong>{blocks[0] ? localDate(blocks[0].startAt,locale) : day}</strong><small>{blocks.length} {tr(locale,"partidos","matches")}</small></button>)}</div><div className="tl4-schedule-list">{visibleDayBlocks.map((b,i)=><ScheduleRow block={b} locale={locale} key={`${b.id}-${i}`} format={teamByCategory.get(String(b.first.categoryId))?.format}/>)}</div>{dayBlocks.length>visibleDayBlocks.length?<button className="tl4-more" onClick={()=>setShowAllSchedule(true)}>{tr(locale,`Ver los ${dayBlocks.length-16} restantes`,`Show ${dayBlocks.length-16} more`)} ↓</button>:null}{showAllSchedule&&dayBlocks.length>16?<button className="tl4-more" onClick={()=>setShowAllSchedule(false)}>{tr(locale,"Mostrar menos","Show less")} ↑</button>:null}</>:<p className="tl4-hint">{tr(locale,"No hay enfrentamientos para estos filtros.","No matches for these filters.")}</p>}</div>:null}
     {activeView==="groups"?<div className="tl4-categories">{filteredCategories.map(category=>{
       const id=String(category.id);
       const team=teamByCategory.get(id);
       const standard=standardByCategory.get(id);
       const groups=team?teamGroupRows(team):asList(standard?.groups);
       if(!team&&!standard)return null;
-      return <section className="tl4-panel tl4-category-panel" key={id}><header className="tl4-category-head"><div><span className="tl4-kicker">{category.entryType==="team"?tr(locale,"EQUIPOS","TEAMS"):tr(locale,"COMPETENCIA","COMPETITION")}</span><h3>{category.name}</h3><p>{formatName(category,team??standard,locale)}</p></div><span>{groups.length} {tr(locale,"grupos","groups")}</span></header><div className="tl4-groups-grid">{groups.map((g:any)=>{const record=filteredStandings.find((s:any)=>same(s.categoryId,id)&&same(s.groupId,g.id));return <GroupTable key={g.id} group={g} record={record} locale={locale}/>;})}</div>{!groups.length?<p className="tl4-hint">{tr(locale,"Grupos pendientes de publicación.","Groups not yet published.")}</p>:null}</section>;
+      return <section className="tl4-panel tl4-category-panel" key={id}><header className="tl4-category-head"><div><span className="tl4-kicker">{category.entryType==="team"?tr(locale,"EQUIPOS","TEAMS"):tr(locale,"COMPETENCIA","COMPETITION")}</span><h3>{category.name}</h3><p>{formatName(category,team??standard,locale)}</p></div><span>{groups.length} {tr(locale,"grupos","groups")}</span></header><div className="tl4-groups-grid">{groups.map((g:any)=>{const record=filteredStandings.find((s:any)=>same(s.categoryId,id)&&same(s.groupId,g.id));const groupBlocks=team?allScheduleBlocks.filter(b=>b.team&&same(b.first.categoryId,id)&&b.first.stage==="group"&&(b.first.groupId?same(b.first.groupId,g.id):Boolean(b.first.groupName)&&same(b.first.groupName,g.name))):[];return <GroupTable key={g.id} group={g} record={record} locale={locale} team={team} teams={teams} blocks={groupBlocks}/>;})}</div>{!groups.length?<p className="tl4-hint">{tr(locale,"Grupos pendientes de publicación.","Groups not yet published.")}</p>:null}</section>;
     })}{!filteredCategories.length?<p className="tl4-hint">{tr(locale,"No se encontraron categorías.","No categories found.")}</p>:null}</div>:null}
     {activeView==="results"?<div className="tl4-results-page"><div className="tl4-overview-stats tl4-results-totals"><div><strong>{filteredResults.length+filteredTeamResults.length}</strong><span>{tr(locale,"Marcadores publicados","Published scores")}</span></div><div><strong>{new Set([...filteredResults,...filteredTeamResults].map(r=>String(r.categoryId))).size}</strong><span>{tr(locale,"Categorías con resultados","Categories with results")}</span></div></div>
       {!live?<div className="tl4-panel"><p className="tl4-hint">{tr(locale,"La dirección del torneo todavía no publicó resultados.","Tournament direction has not published results yet.")}</p></div>:<>
