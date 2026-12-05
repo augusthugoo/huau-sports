@@ -6,6 +6,8 @@ import {
   generateGlobalTournamentSchedule,
   progressEncounterSources,
   generateTeamRoundRobinEncounters,
+  teamRubberWaves,
+  teamInitialRubberReady,
   knockoutRoundLabel,
   nextPowerOfTwo,
   standardSeedOrder,
@@ -1109,7 +1111,9 @@ function applySchedulePolicy(
       dayFinalCourt > 0;
 
     const allowedCourts = forceFinalCourt
-      ? [dayFinalCourt]
+      ? unit.courtSpan === 2
+        ? [dayFinalCourt, ...(dayAllowedCourts.length ? dayAllowedCourts : Array.from({length:Math.max(1,Number(snapshot.workspace.core.tournament.courtCount??1))},(_,i)=>i+1)).filter(court => court !== dayFinalCourt && (!configuredAllowedCourts.length || configuredAllowedCourts.includes(court)))]
+        : [dayFinalCourt]
       : dayAllowedCourts.length
         ? configuredAllowedCourts.length
           ? configuredAllowedCourts.filter((court: number) =>
@@ -1136,6 +1140,7 @@ function applySchedulePolicy(
 
     return {
       ...unit,
+      ...(forceFinalCourt && unit.courtSpan === 2 ? { requiredCourt: dayFinalCourt } : {}),
       date: resolvedDate,
       durationMinutes: durationCandidate,
       ...(unit.rubbers
@@ -1520,6 +1525,37 @@ function inferredStandardGroupRound(
   return key ? roundMap.get(key) ?? null : null;
 }
 
+export function setDayTeamCourts(snapshot: TournamentDayReformSnapshot, categoryId: string, courts: 1 | 2) {
+  const category = (snapshot.team.categories as any[]).find(row => String(row.id) === categoryId);
+  if (!category) throw new Error("TEAM_CATEGORY_NOT_FOUND");
+  if (!category.format) {
+    if (courts === 1) return;
+    throw new Error("TEAM_FORMAT_NOT_FOUND");
+  }
+  if ((category.format.encounter.courtsPerEncounter ?? 1) === courts) return;
+  const format = cloneDay(category.format) as TeamFormat;
+  format.encounter.courtsPerEncounter = courts;
+  teamRubberWaves(format);
+  if ((category.encounters ?? []).some((e: any) => !["finished","bye"].includes(String(e.status)) && (e.matches ?? []).some((m: any) => m.resultStatus))) {
+    throw new Error("TEAM_PARALLEL_SERIES_IN_PROGRESS");
+  }
+  const locks = new Set(ensureDayLocalMeta(snapshot).schedule.lockedUnitIds);
+  if ((snapshot.workspace.schedule.schedule as any[]).some(row => String(row.categoryId) === categoryId && locks.has(String(row.scheduleUnitId)))) {
+    throw new Error("TEAM_PARALLEL_UNLOCK_SCHEDULE_FIRST");
+  }
+  category.format = format;
+  const core = (snapshot.workspace.core.categories as any[]).find(row => String(row.id) === categoryId);
+  if (core) core.configJson = JSON.stringify(format);
+  for (const encounter of category.encounters ?? []) {
+    if (["finished","bye"].includes(String(encounter.status))) continue;
+    for (const match of encounter.matches ?? []) {
+      if (match.resultStatus || match.status === "skipped") continue;
+      match.status = encounter.entryAId && encounter.entryBId && teamInitialRubberReady(format, String(match.rubberKey)) ? "ready" : "pending";
+    }
+  }
+  markStructureDirty(snapshot);
+}
+
 function globalUnits(snapshot: TournamentDayReformSnapshot): GlobalScheduleUnit[] {
   const settings = snapshot.workspace.core.settings as any;
   const categories = new Map((snapshot.workspace.core.categories as any[]).map((category) => [String(category.id), category] as const));
@@ -1671,11 +1707,16 @@ function globalUnits(snapshot: TournamentDayReformSnapshot): GlobalScheduleUnit[
       const activeMatches = (encounter.matches ?? []).filter((match: any) => match.status !== "skipped" && match.status !== "finished");
       if (!activeMatches.length) continue;
       const defs = new Map<string, any>((format?.encounter?.rubbers ?? []).map((rubber: any) => [String(rubber.key), rubber] as const));
+      const waves = format ? teamRubberWaves(format) : [];
+      const waveByKey = new Map(waves.flatMap((wave,index) => wave.map(rubber => [rubber.key,index] as const)));
+      const activeKeys = new Set(activeMatches.map((match: any)=>String(match.rubberKey)));
+      const parallel = format?.encounter.courtsPerEncounter === 2 && waves.some(wave => wave.filter(rubber=>activeKeys.has(rubber.key)).length === 2);
       units.push({
         id: `team:${teamCategory.id}:${encounter.id}`,
         categoryId: String(teamCategory.id),
         categoryName: String(teamCategory.name ?? coreCategory?.name ?? ""),
         kind: "team",
+        ...(parallel ? { courtSpan: 2 as const } : {}),
         date: dayDate(snapshot, coreCategory ?? teamCategory),
         stage: String(encounter.stage ?? "group"),
         roundLabel: encounter.roundLabel ?? null,
@@ -1694,6 +1735,7 @@ function globalUnits(snapshot: TournamentDayReformSnapshot): GlobalScheduleUnit[
           label: String(defs.get(String(match.rubberKey))?.label ?? match.rubberKey ?? "Rubber"),
           durationMinutes: Math.max(5, Number(settings.teamRubberMinutes ?? settings.defaultMatchMinutes ?? 30)),
           conditional: String(defs.get(String(match.rubberKey))?.play ?? "always") === "if_tied",
+          ...(parallel ? { wave: waveByKey.get(String(match.rubberKey)) ?? Number(match.rubberOrder) } : {}),
         })),
       });
     }
@@ -1718,7 +1760,9 @@ function lockedUnits(snapshot: TournamentDayReformSnapshot, units: GlobalSchedul
       if (rows.length) {
         const startAt = Math.min(...rows.map((row) => Number(row.startAt) * (Number(row.startAt) < 10_000_000_000 ? 1000 : 1)));
         const endAt = Math.max(...rows.map((row) => Number(row.endAt) * (Number(row.endAt) < 10_000_000_000 ? 1000 : 1)));
-        result.push({ unitId: unit.id, court: Number(String(rows[0].courtLabel).match(/\d+/)?.[0] ?? 1), startAt, endAt });
+        const ordered = [...rows].sort((a,b)=>Number(a.rubberOrder??0)-Number(b.rubberOrder??0));
+        const courts = [...new Set(ordered.map(row=>Number(String(row.courtLabel).match(/\d+/)?.[0]??1)))];
+        result.push({ unitId: unit.id, court: courts[0]!, ...(unit.courtSpan === 2 ? { courts } : {}), startAt, endAt });
       }
     }
   }
@@ -1803,6 +1847,7 @@ export function regenerateGlobalSchedule(snapshot: TournamentDayReformSnapshot, 
       const encounter = category?.encounters?.find((row: any) => String(row.id) === encounterId);
       if (!encounter) continue;
       for (const rubber of assignment.rubbers) {
+        const courtLabel = `Cancha ${rubber.court ?? assignment.court}`;
         const match = encounter.matches.find((row: any) => String(row.id) === rubber.id);
         if (!match) continue;
         match.scheduleStart = Math.floor(rubber.startAt / 1000);
@@ -3714,7 +3759,7 @@ export function moveLocalStandardEntryToGroup(snapshot: TournamentDayReformSnaps
 }
 
 function teamMatchRowsForPlan(category: any, encounterId: string, rubbers: any[]) {
-  return rubbers.sort((a,b)=>Number(a.order)-Number(b.order)).map((rubber: any, index: number) => ({
+  return rubbers.sort((a,b)=>Number(a.order)-Number(b.order)).map((rubber: any) => ({
     id: `local-team-match:${encounterId}:${rubber.key}`,
     encounterId,
     rubberKey: rubber.key,
@@ -3724,7 +3769,7 @@ function teamMatchRowsForPlan(category: any, encounterId: string, rubbers: any[]
     bestOf: rubber.bestOf,
     pointTarget: rubber.pointTarget,
     scoringMode: rubber.scoringMode,
-    status: index === 0 ? "ready" : "pending",
+    status: teamInitialRubberReady(category.format, String(rubber.key)) ? "ready" : "pending",
     winnerSide: null, scoreA: null, scoreB: null, resultStatus: null,
     scheduleStart: null, scheduleEnd: null, courtLabel: null, scheduleStatus: null, sets: [],
   }));

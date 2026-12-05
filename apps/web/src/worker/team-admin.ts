@@ -6,6 +6,8 @@ import {
   generateTeamFinalPhasePlan,
   parseTeamFormat,
   scoreTeamEncounter,
+  teamInitialRubberReady,
+  teamRubberWaves,
   validateTeamLineup,
   validateTeamResultParticipants,
   type TeamResultInput,
@@ -534,7 +536,7 @@ function appendTeamRubberMatches(
   sideB: string | null,
   stamp: number,
 ) {
-  [...format.encounter.rubbers].sort((a, b) => a.order - b.order).forEach((rubber, index) => {
+  [...format.encounter.rubbers].sort((a, b) => a.order - b.order).forEach((rubber) => {
     statements.push(
       env.HUAU_DB.prepare(
         `INSERT INTO matches
@@ -542,7 +544,7 @@ function appendTeamRubberMatches(
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,0,?,?,1)`,
       ).bind(
         uuid(), encounterId, rubber.key, rubber.order, rubber.mode, rubber.gender, rubber.bestOf, rubber.pointTarget,
-        rubber.scoringMode, encounterStatus === "ready" && index === 0 ? "ready" : "pending", sideA, sideB, stamp, stamp,
+        rubber.scoringMode, encounterStatus === "ready" && teamInitialRubberReady(format,rubber.key) ? "ready" : "pending", sideA, sideB, stamp, stamp,
       ),
     );
   });
@@ -571,7 +573,8 @@ function sourceEntry(
   return source.winnerEntryId === source.entryAId ? source.entryBId : source.entryAId;
 }
 
-async function progressTeamFinalPhase(env: Env, competitionId: string) {
+async function progressTeamFinalPhase(env: Env, competitionId: string, format: TeamFormat) {
+  const firstWaveSize = teamRubberWaves(format)[0]?.length ?? 1;
   const names = await env.HUAU_DB.prepare(
     `SELECT e.id,e.display_name as displayName FROM tournament_entries e JOIN competitions c ON c.category_id=e.category_id WHERE c.id=?`,
   ).bind(competitionId).all<{ id: string; displayName: string }>();
@@ -614,10 +617,10 @@ async function progressTeamFinalPhase(env: Env, competitionId: string) {
         ).bind(desiredA, desiredB, nextStatus, unixNow(), encounter.id),
         env.HUAU_DB.prepare(
           `UPDATE matches SET side_a_label=?,side_b_label=?,
-                  status=CASE WHEN ?='ready' AND rubber_order=(SELECT MIN(rubber_order) FROM matches WHERE encounter_id=?) THEN 'ready' ELSE 'pending' END,
+                  status=CASE WHEN ?='ready' AND rubber_order IN (SELECT rubber_order FROM matches WHERE encounter_id=? ORDER BY rubber_order LIMIT ?) THEN 'ready' ELSE 'pending' END,
                   winner_side=NULL,updated_at=?,version=version+1
             WHERE encounter_id=? AND status NOT IN ('finished','skipped')`,
-        ).bind(desiredA ? nameById.get(desiredA) ?? null : null, desiredB ? nameById.get(desiredB) ?? null : null, nextStatus, encounter.id, unixNow(), encounter.id),
+        ).bind(desiredA ? nameById.get(desiredA) ?? null : null, desiredB ? nameById.get(desiredB) ?? null : null, nextStatus, encounter.id, firstWaveSize, unixNow(), encounter.id),
       );
     }
     if (statements.length) await runBatches(env.HUAU_DB, statements);
@@ -691,7 +694,7 @@ async function ensureTeamFinalPhase(
   }
   statements.push(env.HUAU_DB.prepare(`UPDATE competitions SET status='final_phase',updated_at=? WHERE id=?`).bind(stamp, competition.id));
   await runBatches(env.HUAU_DB, statements);
-  await progressTeamFinalPhase(env, competition.id);
+  await progressTeamFinalPhase(env, competition.id, format);
   await regenerateTournamentScheduleForAdmin(env, tournament.id, userId);
   await audit(env, tournament, userId, "team.final_phase.generate", `Generated Team final phase (${format.competition.playoffMode})`, "category", categoryId, { qualifiers: plan.qualifiers.length, encounters: plan.encounters.length });
   return true;
@@ -1009,7 +1012,7 @@ async function generateStructure(
            VALUES (?,?,'group',?,?,?, ?,?,?,NULL,NULL,NULL,NULL,'ready',NULL,?,?,1)`,
         ).bind(encounterId, competitionId, groupId, `Grupo ${groupName}`, encounterIndex + 1, plan.legNumber, plan.entryAId, plan.entryBId, stamp, stamp),
       );
-      plan.rubbers.forEach((rubber, rubberIndex) => {
+      plan.rubbers.forEach((rubber) => {
         statements.push(
           env.HUAU_DB.prepare(
             `INSERT INTO matches
@@ -1025,7 +1028,7 @@ async function generateStructure(
             rubber.bestOf,
             rubber.pointTarget,
             rubber.scoringMode,
-            rubberIndex === 0 ? "ready" : "pending",
+            teamInitialRubberReady(format,rubber.key) ? "ready" : "pending",
             teamNameById.get(plan.entryAId) ?? null,
             teamNameById.get(plan.entryBId) ?? null,
             stamp,
@@ -1397,7 +1400,7 @@ async function saveTeamMatchResult(
     if (match.stage === "group") {
       await ensureTeamFinalPhase(env, accessResult.tournament, match.categoryId, accessResult.user.id);
     } else {
-      await progressTeamFinalPhase(env, match.competitionId);
+      await progressTeamFinalPhase(env, match.competitionId, format);
     }
   }
 

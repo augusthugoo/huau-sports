@@ -19,6 +19,7 @@ import type {
 } from "@huau/core";
 import {
   ensureDayLocalMeta,
+  setDayTeamCourts,
   markStructureDirty,
   moveLocalStandardEntryToGroup,
   moveLocalTeamEntryToGroup,
@@ -1723,6 +1724,9 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
             ? Math.max(1, Number(finalReservedRaw))
             : null;
 
+        if (category.entryType === "team" && data.has(`teamCourts:${id}`)) {
+          setDayTeamCourts(next,id,String(data.get(`teamCourts:${id}`)) === "2" ? 2 : 1);
+        }
         categoryRules[id] = {
           ...old,
           order: groupIndex + 1,
@@ -1932,6 +1936,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
           </select>
         </label> : null}
       </div>
+      {isGroup && category.entryType === "team" ? <label><span>{tr(locale,"Canchas por enfrentamiento","Courts per encounter")}</span><select name={`teamCourts:${id}`} defaultValue={String((snapshot.team.categories as any[]).find(c=>String(c.id)===id)?.format?.encounter?.courtsPerEncounter??1)}><option value="1">1 · {tr(locale,"Consecutivos","Sequential")}</option><option value="2">2 · {tr(locale,"Dobles y singles M/F simultáneos","Parallel M/F doubles and singles")}</option></select><small>{tr(locale,"Aplica a grupos y finales. Mixto al final.","Applies to groups and finals. Mixed last.")}</small></label> : null}
       <label><span>{tr(locale,"Día","Day")}</span><input name={`${phase}Date:${id}`} type="date" defaultValue={date}/></label>
       {!isGroup && finalPlan ? <label><span>{tr(locale,"Mover a este día desde","Move to this day from")}</span><select name={`finalSplitRound:${id}`} defaultValue={String(splitRound)}>
         {finalPlan.rounds.map((round)=><option key={round.roundNumber} value={round.roundNumber}>{finalRoundLabel(locale,round.label)}</option>)}
@@ -2043,7 +2048,10 @@ function EpicTvTeamCard({ locale, category, encounter, scheduleRows }: { locale:
   const score = teamEncounterScore(category, encounter);
   const defs = category.format?.encounter?.rubbers ?? [];
   const ordered = [...(encounter.matches ?? [])].sort((a:any,b:any)=>Number(a.rubberOrder)-Number(b.rubberOrder));
-  const active = ordered.find((row:any)=>["ready","in_progress"].includes(String(row.status))) ?? ordered.find((row:any)=>!["finished","skipped"].includes(String(row.status))) ?? ordered[ordered.length-1];
+  const assignedCourt = String(scheduleRows[0]?.courtLabel??"");
+  const onCourt = ordered.filter((row:any)=>String(row.courtLabel??"")===assignedCourt);
+  const relevant = assignedCourt && onCourt.length ? onCourt : ordered;
+  const active = relevant.find((row:any)=>["ready","in_progress"].includes(String(row.status))) ?? relevant.find((row:any)=>!["finished","skipped"].includes(String(row.status))) ?? relevant[relevant.length-1];
   const definition = defs.find((row:any)=>String(row.key)===String(active?.rubberKey));
   const first = [...scheduleRows].sort((a,b)=>Number(a.startAt)-Number(b.startAt))[0];
   return <article className="epic-tv-team-card">
@@ -2063,9 +2071,18 @@ export function EpicTournamentDayTV({ snapshot, locale, embedded = false }: { sn
   const teamCategories=snapshot.team.categories as any[];
   const now=Math.floor(Date.now()/1000);
 
+  const teamBlockCourts = new Map<string,Set<string>>();
+  for (const row of schedule) {
+    if (row.categoryEntryType !== "team") continue;
+    const key = String(row.scheduleUnitId??row.encounterId??row.id);
+    const courts = teamBlockCourts.get(key) ?? new Set<string>();
+    courts.add(String(row.courtLabel??""));
+    teamBlockCourts.set(key,courts);
+  }
   const blockMap=new Map<string,any[]>();
   for(const row of schedule){
-    const key=String(row.scheduleUnitId??row.encounterId??row.id);
+    const baseKey=String(row.scheduleUnitId??row.encounterId??row.id);
+    const key=(teamBlockCourts.get(baseKey)?.size??0)>1 ? `${baseKey}:${row.courtLabel}` : baseKey;
     const list=blockMap.get(key)??[];
     list.push(row);
     blockMap.set(key,list);
@@ -2327,7 +2344,9 @@ export function EpicTournamentDayTV({ snapshot, locale, embedded = false }: { sn
           : undefined;
         const encounter = teamCategory?.encounters?.find((item: any) => String(item.id) === String(first.encounterId));
         const teamScore = teamCategory && encounter ? teamEncounterScore(teamCategory, encounter) : null;
-        const orderedRubbers = [...(encounter?.matches ?? [])].sort((a: any, b: any) => Number(a.rubberOrder) - Number(b.rubberOrder));
+        const allRubbers = [...(encounter?.matches ?? [])].sort((a: any, b: any) => Number(a.rubberOrder) - Number(b.rubberOrder));
+        const onCourt = allRubbers.filter((row:any)=>String(row.courtLabel??"")===String(first.courtLabel??""));
+        const orderedRubbers = onCourt.length ? onCourt : allRubbers;
         const activeRubber = orderedRubbers.find((row: any) => ["ready", "in_progress"].includes(String(row.status)))
           ?? orderedRubbers.find((row: any) => !["finished", "skipped"].includes(String(row.status)))
           ?? orderedRubbers[orderedRubbers.length - 1];

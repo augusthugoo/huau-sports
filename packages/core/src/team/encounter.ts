@@ -11,6 +11,27 @@ function sortedRubbers(format: TeamFormat): TeamRubberDefinition[] {
   return [...format.encounter.rubbers].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
 }
 
+/** A parallel wave only pairs disjoint gender divisions in the same mode.
+ * Conditional rubbers always occupy their own final wave. */
+export function teamRubberWaves(format: TeamFormat): TeamRubberDefinition[][] {
+  const rubbers = sortedRubbers(format);
+  if (format.encounter.courtsPerEncounter !== 2) return rubbers.map(rubber => [rubber]);
+  const pair = (a: TeamRubberDefinition | undefined, b: TeamRubberDefinition | undefined, mode: string) =>
+    Boolean(a && b && a.mode === mode && b.mode === mode && a.play === "always" && b.play === "always" &&
+      ((a.gender === "male" && b.gender === "female") || (a.gender === "female" && b.gender === "male")));
+  if (format.encounter.winnerRule !== "majority" || !format.encounter.playRemainingAfterClinched ||
+      (rubbers.length !== 4 && rubbers.length !== 5) ||
+      !pair(rubbers[0], rubbers[1], "doubles") || !pair(rubbers[2], rubbers[3], "singles") ||
+      (rubbers.length === 5 && (rubbers[4]!.mode !== "doubles" || rubbers[4]!.gender !== "mixed"))) {
+    throw new Error("TEAM_PARALLEL_FORMAT_UNSUPPORTED");
+  }
+  return [rubbers.slice(0, 2), rubbers.slice(2, 4), ...(rubbers.length === 5 ? [rubbers.slice(4)] : [])];
+}
+
+export function teamInitialRubberReady(format: TeamFormat, rubberKey: string): boolean {
+  return Boolean(teamRubberWaves(format)[0]?.some(rubber => rubber.key === rubberKey));
+}
+
 function validPoints(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
 }
@@ -85,47 +106,48 @@ export function scoreTeamEncounter(input: {
   let nextRubberKey: string | null = null;
   const states: TeamRubberState[] = [];
 
-  rubbers.forEach((rubber, index) => {
-    const result = supplied.get(rubber.key) ?? null;
-    const remainingIncludingCurrent = rubbers.slice(index);
+  let offset = 0;
+  for (const wave of teamRubberWaves(input.format)) {
+    const remainingIncludingCurrent = rubbers.slice(offset);
+    offset += wave.length;
     const alreadyClinched = clinchedSide(input.format, weightedWinsA, weightedWinsB, remainingIncludingCurrent);
-
-    if (alreadyClinched !== null && !input.format.encounter.playRemainingAfterClinched) {
-      if (result !== null) throw new Error(`RESULT_AFTER_ENCOUNTER_CLINCHED:${rubber.key}`);
-      states.push({ definition: rubber, status: "skipped", result: null });
-      return;
+    let missingInWave = false;
+    for (const rubber of wave) {
+      const result = supplied.get(rubber.key) ?? null;
+      if (alreadyClinched !== null && !input.format.encounter.playRemainingAfterClinched) {
+        if (result !== null) throw new Error(`RESULT_AFTER_ENCOUNTER_CLINCHED:${rubber.key}`);
+        states.push({ definition: rubber, status: "skipped", result: null });
+        continue;
+      }
+      if (blockedByMissingResult) {
+        if (result !== null) throw new Error(`OUT_OF_ORDER_RUBBER_RESULT:${rubber.key}`);
+        states.push({ definition: rubber, status: "pending", result: null });
+        continue;
+      }
+      if (rubber.play === "if_tied" && weightedWinsA !== weightedWinsB) {
+        if (result !== null) throw new Error(`RESULT_FOR_SKIPPED_RUBBER:${rubber.key}`);
+        states.push({ definition: rubber, status: "skipped", result: null });
+        continue;
+      }
+      if (result === null) {
+        states.push({ definition: rubber, status: "ready", result: null });
+        nextRubberKey ??= rubber.key;
+        missingInWave = true;
+        continue;
+      }
+      if (result.winnerSide === "A") {
+        weightedWinsA += rubber.weight;
+        rubbersWonA += 1;
+      } else {
+        weightedWinsB += rubber.weight;
+        rubbersWonB += 1;
+      }
+      pointsA += result.pointsA;
+      pointsB += result.pointsB;
+      states.push({ definition: rubber, status: "finished", result: { ...result } });
     }
-
-    if (blockedByMissingResult) {
-      if (result !== null) throw new Error(`OUT_OF_ORDER_RUBBER_RESULT:${rubber.key}`);
-      states.push({ definition: rubber, status: "pending", result: null });
-      return;
-    }
-
-    if (rubber.play === "if_tied" && weightedWinsA !== weightedWinsB) {
-      if (result !== null) throw new Error(`RESULT_FOR_SKIPPED_RUBBER:${rubber.key}`);
-      states.push({ definition: rubber, status: "skipped", result: null });
-      return;
-    }
-
-    if (result === null) {
-      states.push({ definition: rubber, status: "ready", result: null });
-      nextRubberKey ??= rubber.key;
-      blockedByMissingResult = true;
-      return;
-    }
-
-    if (result.winnerSide === "A") {
-      weightedWinsA += rubber.weight;
-      rubbersWonA += 1;
-    } else {
-      weightedWinsB += rubber.weight;
-      rubbersWonB += 1;
-    }
-    pointsA += result.pointsA;
-    pointsB += result.pointsB;
-    states.push({ definition: rubber, status: "finished", result: { ...result } });
-  });
+    if (missingInWave) blockedByMissingResult = true;
+  }
 
   const complete = states.every((state) => state.status === "finished" || state.status === "skipped");
   const winnerSide = complete ? finalWinner(input.format, weightedWinsA, weightedWinsB) : null;

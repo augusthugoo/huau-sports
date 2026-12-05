@@ -1,3 +1,4 @@
+import { teamRubberWaves } from "./encounter";
 import type {
   TeamFormat,
   TeamLineupAssignment,
@@ -49,6 +50,13 @@ function validateRubber(issues: TeamValidationIssue[], rubber: TeamRubberDefinit
 export function validateTeamFormat(format: TeamFormat): TeamValidationResult {
   const issues: TeamValidationIssue[] = [];
   const { roster, encounter, competition, standings } = format;
+  if (encounter.courtsPerEncounter !== undefined && encounter.courtsPerEncounter !== 1 && encounter.courtsPerEncounter !== 2) {
+    pushIssue(issues, "TEAM_COURTS_INVALID", "encounter.courtsPerEncounter", "Choose one or two courts.");
+  } else if (encounter.courtsPerEncounter === 2) {
+    try { teamRubberWaves(format); } catch {
+      pushIssue(issues, "TEAM_PARALLEL_FORMAT_UNSUPPORTED", "encounter.courtsPerEncounter", "Two courts require male/female doubles, then male/female singles, and optional mixed doubles.");
+    }
+  }
 
   if (format.schemaVersion !== 1) {
     pushIssue(issues, "TEAM_FORMAT_SCHEMA_UNSUPPORTED", "schemaVersion", "Only TeamFormat schema version 1 is supported.");
@@ -382,6 +390,9 @@ export function parseTeamFormat(value: unknown): TeamFormat {
       winnerRule: asEnum(encounter.winnerRule, ["majority", "first_to"] as const, "encounter.winnerRule"),
       targetWins: asNullableNumber(encounter.targetWins, "encounter.targetWins"),
       playRemainingAfterClinched: asBoolean(encounter.playRemainingAfterClinched, "encounter.playRemainingAfterClinched"),
+      ...(encounter.courtsPerEncounter === undefined ? {} : {
+        courtsPerEncounter: asNumber(encounter.courtsPerEncounter, "encounter.courtsPerEncounter") as 1 | 2,
+      }),
       rubbers: encounter.rubbers.map((candidate, index) => {
         const rubber = asRecord(candidate, `encounter.rubbers.${index}`);
         const bestOf = asNumber(rubber.bestOf, `encounter.rubbers.${index}.bestOf`);

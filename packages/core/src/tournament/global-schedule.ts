@@ -5,6 +5,7 @@ export type GlobalScheduleRubber = {
   label: string;
   durationMinutes: number;
   conditional?: boolean;
+  wave?: number;
 };
 
 export type GlobalScheduleUnit = {
@@ -49,11 +50,14 @@ export type GlobalScheduleUnit = {
   reservationRoundKey?: string | null;
   reservationRoundOrder?: number | null;
   rubbers?: GlobalScheduleRubber[];
+  courtSpan?: 1 | 2;
+  requiredCourt?: number;
 };
 
 export type GlobalScheduleLock = {
   unitId: string;
   court: number;
+  courts?: number[];
   startAt: number;
   endAt: number;
 };
@@ -85,6 +89,7 @@ export type GlobalScheduleSettings = {
 };
 
 export type GlobalScheduleRubberAssignment = GlobalScheduleRubber & {
+  court?: number;
   startAt: number;
   endAt: number;
 };
@@ -94,6 +99,7 @@ export type GlobalScheduleAssignment = {
   categoryId: string;
   kind: GlobalScheduleKind;
   court: number;
+  courts?: number[];
   startAt: number;
   endAt: number;
   locked: boolean;
@@ -141,9 +147,20 @@ function intervalsOverlap(startA: number, endA: number, startB: number, endB: nu
   return startA < endB && startB < endA;
 }
 
+function courtSpan(unit: GlobalScheduleUnit) { return unit.kind === "team" && unit.courtSpan === 2 ? 2 : 1; }
+
+function rubberWaves(unit: GlobalScheduleUnit): GlobalScheduleRubber[][] {
+  const waves: GlobalScheduleRubber[][] = [];
+  for (const rubber of unit.rubbers ?? []) {
+    const previous = waves[waves.length - 1];
+    if (courtSpan(unit) === 2 && rubber.wave !== undefined && previous?.[0]?.wave === rubber.wave && previous.length < 2) previous.push(rubber);
+    else waves.push([rubber]);
+  }
+  return waves;
+}
 function assignmentDuration(unit: GlobalScheduleUnit) {
   if (unit.kind === "team" && unit.rubbers?.length) {
-    return unit.rubbers.reduce((sum, rubber) => sum + Math.max(1, rubber.durationMinutes), 0);
+    return rubberWaves(unit).reduce((sum, wave) => sum + Math.max(...wave.map(rubber => Math.max(1, rubber.durationMinutes))), 0);
   }
   return Math.max(1, unit.durationMinutes);
 }
@@ -158,15 +175,32 @@ function restSlotMinutes(unit: GlobalScheduleUnit) {
   return Math.max(1, unit.durationMinutes);
 }
 
-function expandRubbers(unit: GlobalScheduleUnit, startAt: number): GlobalScheduleRubberAssignment[] {
+function expandRubbers(unit: GlobalScheduleUnit, startAt: number, courts?: number[]): GlobalScheduleRubberAssignment[] {
   if (unit.kind !== "team" || !unit.rubbers?.length) return [];
   let cursor = startAt;
-  return unit.rubbers.map((rubber) => {
-    const endAt = cursor + Math.max(1, rubber.durationMinutes) * MINUTE;
-    const assignment = { ...rubber, startAt: cursor, endAt };
-    cursor = endAt;
-    return assignment;
+  const rows: GlobalScheduleRubberAssignment[] = [];
+  for (const wave of rubberWaves(unit)) {
+    for (const [lane, rubber] of wave.entries()) {
+      const endAt = cursor + Math.max(1, rubber.durationMinutes) * MINUTE;
+      const court = courts?.[lane];
+      rows.push({ ...rubber, startAt: cursor, endAt, ...(court === undefined ? {} : { court }) });
+    }
+    cursor += Math.max(...wave.map(rubber => Math.max(1, rubber.durationMinutes))) * MINUTE;
+  }
+  return rows;
+}
+
+// The second court is released after the last paired wave, not held during XD.
+function occupiedCourts(assignment: GlobalScheduleAssignment): GlobalScheduleAssignment[] {
+  if (!assignment.courts || assignment.courts.length < 2) return [assignment];
+  return assignment.courts.flatMap(court => {
+    const rubbers = assignment.rubbers.filter(rubber => rubber.court === court);
+    if (!rubbers.length) return [];
+    return [{ ...assignment, court, startAt: Math.min(...rubbers.map(r => r.startAt)), endAt: Math.max(...rubbers.map(r => r.endAt)) }];
   });
+}
+function overlappingCourts(assignment: GlobalScheduleAssignment, startAt: number, endAt: number) {
+  return occupiedCourts(assignment).filter(row => intervalsOverlap(startAt,endAt,row.startAt,row.endAt)).length;
 }
 
 type ScheduleIndexes = {
@@ -198,9 +232,12 @@ function indexScheduleAssignment(
   assignment: GlobalScheduleAssignment,
   unit: GlobalScheduleUnit,
 ) {
-  const courtRows = indexes.byCourt.get(assignment.court) ?? [];
-  courtRows.push(assignment);
-  indexes.byCourt.set(assignment.court, courtRows);
+  for (const occupied of occupiedCourts(assignment)) {
+    const courtRows = indexes.byCourt.get(occupied.court) ?? [];
+    courtRows.push(occupied);
+    indexes.byCourt.set(occupied.court, courtRows);
+    indexes.eventTimes.add(occupied.endAt);
+  }
 
   const categoryRows = indexes.byCategory.get(unit.categoryId) ?? [];
   categoryRows.push(assignment);
@@ -543,6 +580,7 @@ function courtOrder(
   const exclusive = valid(unit.exclusiveCourts);
   const allowed = valid(unit.allowedCourts);
   let base = exclusive.length ? exclusive : allowed.length ? allowed : all;
+  if (unit.requiredCourt !== undefined && !base.includes(unit.requiredCourt) && allowed.includes(unit.requiredCourt)) base = [unit.requiredCourt, ...base];
   base = base.filter((court) => {
     const owners = exclusiveOwners.get(`${unit.date}:${court}`);
     return !owners?.size || owners.has(unit.categoryId);
@@ -560,7 +598,8 @@ function categoryConcurrencyOk(
   const max = Number(unit.maxConcurrentCourts ?? 0);
   if (!Number.isFinite(max) || max <= 0) return true;
 
-  let simultaneous = 0;
+  if (courtSpan(unit) > max) return false;
+  let simultaneous = courtSpan(unit);
   for (const assignment of indexes.byCategory.get(unit.categoryId) ?? []) {
     if (
       intervalsOverlap(
@@ -570,8 +609,8 @@ function categoryConcurrencyOk(
         assignment.endAt,
       )
     ) {
-      simultaneous += 1;
-      if (simultaneous >= max) return false;
+      simultaneous += overlappingCourts(assignment, startAt, endAt);
+      if (simultaneous > max) return false;
     }
   }
   return true;
@@ -679,7 +718,7 @@ function buildReservationContext(
       };
     round.order = Math.min(round.order, roundOrder);
     round.requested = Math.max(round.requested, requested);
-    round.totalUnits += 1;
+    round.totalUnits += courtSpan(unit);
     group.rounds.set(roundKey, round);
 
     byDateAndKey.set(mapKey, group);
@@ -732,7 +771,7 @@ function indexReservationAssignment(
     );
     const round = group.rounds.get(roundKey);
     if (round) {
-      round.assignedUnits += 1;
+      round.assignedUnits += courtSpan(unit);
       round.lastEnd = Math.max(round.lastEnd, assignment.endAt);
     }
   }
@@ -812,8 +851,8 @@ function reservationCapacityOk(
     : undefined;
 
   if (ownAllocation !== undefined) {
-    if (ownAllocation <= 0) return false;
-    let ownUsed = 0;
+    if (ownAllocation < courtSpan(unit)) return false;
+    let ownUsed = courtSpan(unit);
     for (
       const assignment of
         context.assignmentsByReservationKey.get(
@@ -828,16 +867,16 @@ function reservationCapacityOk(
           assignment.endAt,
         )
       ) {
-        ownUsed += 1;
-        if (ownUsed >= ownAllocation) return false;
+        ownUsed += overlappingCourts(assignment, startAt, endAt);
+        if (ownUsed > ownAllocation) return false;
       }
     }
     return true;
   }
 
-  if (remaining <= 0) return false;
+  if (remaining < courtSpan(unit)) return false;
 
-  let outsiderUsed = 0;
+  let outsiderUsed = courtSpan(unit);
   for (const rows of indexes.byCourt.values()) {
     for (const assignment of rows) {
       if (
@@ -854,7 +893,7 @@ function reservationCapacityOk(
       const key = context.reservationKeyByUnitId.get(assignment.unitId);
       if (!key || !allocations.has(key)) {
         outsiderUsed += 1;
-        if (outsiderUsed >= remaining) return false;
+        if (outsiderUsed > remaining) return false;
       }
     }
   }
@@ -1011,6 +1050,19 @@ export function generateGlobalTournamentSchedule(input: {
     );
   };
 
+  const courtsFree = (unit: GlobalScheduleUnit, courts: number[], startAt: number, endAt: number) => {
+    if (courts.length !== courtSpan(unit) || new Set(courts).size !== courts.length) return false;
+    if (unit.requiredCourt !== undefined && courts[0] !== unit.requiredCourt) return false;
+    if (courts.length === 1) return courtFree(courts[0]!,startAt,endAt,indexes,closedCourts,breaks);
+    const permitted = courtOrder(unit, courtCount, exclusiveOwners);
+    if (!courts.every(court => permitted.includes(court))) return false;
+    const rubbers = expandRubbers(unit,startAt,courts);
+    return courts.every(court => {
+      const rows = rubbers.filter(r => r.court === court);
+      return rows.length > 0 && courtFree(court,Math.min(...rows.map(r=>r.startAt)),Math.max(...rows.map(r=>r.endAt)),indexes,closedCourts,breaks);
+    });
+  };
+
   for (const lock of input.locks ?? []) {
     const unit = unitsById.get(lock.unitId);
     if (!unit) continue;
@@ -1019,6 +1071,7 @@ export function generateGlobalTournamentSchedule(input: {
       ? localDateMinute(unit.date, parseClock(unit.notBefore))
       : dayStart;
     const dayEnd = unitEndAt(unit, settings);
+    const lockCourts = lock.courts ?? [lock.court];
     const invalid =
       lock.court < 1 ||
       lock.court > courtCount ||
@@ -1026,7 +1079,9 @@ export function generateGlobalTournamentSchedule(input: {
       lock.endAt > dayEnd ||
       lock.endAt <= lock.startAt ||
       !courtOrder(unit, courtCount, exclusiveOwners).includes(lock.court) ||
-      !courtFree(lock.court, lock.startAt, lock.endAt, indexes, closedCourts, breaks) ||
+      lockCourts[0] !== lock.court ||
+      (courtSpan(unit) === 2 && lock.endAt - lock.startAt !== assignmentDuration(unit) * MINUTE) ||
+      !courtsFree(unit, lockCourts, lock.startAt, lock.endAt) ||
       !categoryConcurrencyOk(unit, lock.startAt, lock.endAt, indexes) ||
       !reservationCapacityOk(
         unit,
@@ -1053,7 +1108,8 @@ export function generateGlobalTournamentSchedule(input: {
       startAt: lock.startAt,
       endAt: lock.endAt,
       locked: true,
-      rubbers: expandRubbers(unit, lock.startAt),
+      ...(lockCourts.length === 2 ? { courts: lockCourts } : {}),
+      rubbers: expandRubbers(unit, lock.startAt, lockCourts.length === 2 ? lockCourts : undefined),
     };
     assignments.push(assignment);
     assignmentsByUnit.set(unit.id, assignment);
@@ -1077,6 +1133,7 @@ export function generateGlobalTournamentSchedule(input: {
     const candidates: Array<{
       unit: GlobalScheduleUnit;
       court: number;
+      courts: number[];
       startAt: number;
       preferred: boolean;
     }> = [];
@@ -1091,7 +1148,7 @@ export function generateGlobalTournamentSchedule(input: {
         policySequenceEnd(unit, units, assignmentsByUnit),
       );
       const dayEnd = unitEndAt(unit, settings);
-      let best: { court: number; startAt: number; preferred: boolean } | null = null;
+      let best: { court: number; courts: number[]; startAt: number; preferred: boolean } | null = null;
 
       for (const startAt of candidateTimes(
         unit,
@@ -1113,10 +1170,14 @@ export function generateGlobalTournamentSchedule(input: {
           courtCount,
         )) continue;
 
-        for (const court of courtOrder(unit, courtCount, exclusiveOwners)) {
-          if (!courtFree(court, startAt, endAt, indexes, closedCourts, breaks)) {
-            continue;
-          }
+        const orderedCourts = courtOrder(unit, courtCount, exclusiveOwners);
+        for (const court of orderedCourts) {
+          if (unit.requiredCourt !== undefined && court !== unit.requiredCourt) continue;
+          const choices = courtSpan(unit) === 2
+            ? orderedCourts.filter(second => second !== court).map(second => [court, second])
+            : [[court]];
+          const courts = choices.find(pair => courtsFree(unit,pair,startAt,endAt));
+          if (!courts) continue;
           if (!participantRestOk(
             unit,
             startAt,
@@ -1139,7 +1200,7 @@ export function generateGlobalTournamentSchedule(input: {
               settings,
               true,
             );
-          best = { court, startAt, preferred };
+          best = { court, courts, startAt, preferred };
           break;
         }
         if (best) break;
@@ -1175,7 +1236,8 @@ export function generateGlobalTournamentSchedule(input: {
       startAt: chosen.startAt,
       endAt: chosen.startAt + durationMs,
       locked: false,
-      rubbers: expandRubbers(chosen.unit, chosen.startAt),
+      ...(chosen.courts.length === 2 ? { courts: chosen.courts } : {}),
+      rubbers: expandRubbers(chosen.unit, chosen.startAt, chosen.courts.length === 2 ? chosen.courts : undefined),
     };
     assignments.push(assignment);
     assignmentsByUnit.set(chosen.unit.id, assignment);

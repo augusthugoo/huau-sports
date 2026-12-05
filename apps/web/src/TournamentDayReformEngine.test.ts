@@ -22,6 +22,7 @@ import {
   createNationalCircuitQaFixture,
   createQaFixture,
   createSeniorTeamQaFixture,
+  setDayTeamCourts,
   ensureDayLocalMeta,
   isDayQaFixture,
   previewAdminMerge,
@@ -1619,5 +1620,43 @@ describe("Senior Team QA — actual results V2", () => {
     }
     expect(played).toBeGreaterThanOrEqual(88);
     expect(skipped).toBeGreaterThan(0);expect(tied).toBeGreaterThan(0);
+  });
+});
+
+
+describe("Team two-court operational QA", () => {
+  it("keeps existing group IDs, schedules both courts, accepts female doubles first and preserves the conditional gate", () => {
+    const qa=createSeniorTeamQaFixture(snapshot());
+    const category=qa.team.categories[0] as any;
+    generateLocalTeamStructure(qa,category.id,1);
+    const encounter=category.encounters[0];
+    const ids=encounter.matches.map((m:any)=>m.id);
+    setDayTeamCourts(qa,category.id,2);
+    expect(encounter.matches.map((m:any)=>m.id)).toEqual(ids);
+    expect(encounter.matches.filter((m:any)=>m.status==="ready").map((m:any)=>m.rubberKey)).toEqual(["md","wd"]);
+    const settings=qa.workspace.core.settings;
+    settings.dailyStart="08:00"; settings.dailyEnd="23:00"; settings.defaultMatchMinutes=20;
+    settings.minimumRestSlots=0; settings.preferredRestSlots=0;
+    const schedule=regenerateGlobalSchedule(qa);
+    const assignment=schedule.assignments.find(a=>a.unitId.endsWith(`:${encounter.id}`))!;
+    expect(assignment.courts).toHaveLength(2);
+    expect(assignment.rubbers[0]!.startAt).toBe(assignment.rubbers[1]!.startAt);
+    expect(assignment.rubbers[0]!.court).not.toBe(assignment.rubbers[1]!.court);
+    const play=(key:string,aWins:boolean)=>{
+      const match=encounter.matches.find((m:any)=>m.rubberKey===key);
+      const players=(id:string)=>{
+        const roster=category.entries.find((e:any)=>e.id===id).roster as any[];
+        return match.competitionGender==="mixed" ? [roster.find(m=>m.sportGender==="male").personId,roster.find(m=>m.sportGender==="female").personId] : roster.filter(m=>m.sportGender===match.competitionGender).slice(0,match.mode==="singles"?1:2).map(m=>m.personId);
+      };
+      setLocalTeamResult(qa,category.id,encounter.id,match.id,[{scoreA:aWins?15:9,scoreB:aWins?9:15}],{sideAPlayerIds:players(encounter.entryAId),sideBPlayerIds:players(encounter.entryBId)});
+    };
+    play("wd",false);
+    expect(encounter.matches.find((m:any)=>m.rubberKey==="ms").status).toBe("pending");
+    play("md",true);
+    expect(encounter.matches.filter((m:any)=>m.status==="ready").map((m:any)=>m.rubberKey)).toEqual(["ms","ws"]);
+    play("ws",false); play("ms",true);
+    expect(encounter.matches.find((m:any)=>m.rubberKey==="xd").status).toBe("ready");
+    play("xd",true);
+    expect(encounter.status).toBe("finished");
   });
 });

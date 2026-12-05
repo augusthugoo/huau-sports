@@ -18,6 +18,8 @@ import {
   groupsFromEntryIds,
   normalizeStandardFormat,
   scoreTeamEncounter,
+  teamInitialRubberReady,
+  teamRubberWaves,
   validateTeamLineup,
   validateTeamResultParticipants,
   type TeamResultParticipants,
@@ -1145,6 +1147,7 @@ export function setLocalTeamFormat(
   ) {
     throw new Error("TEAM_FORMAT_AFTER_RESULTS");
   }
+  teamRubberWaves(format);
   category.format = cloneDay(format);
   if (category.encounters.length || category.groups.length) {
     category.groups = [];
@@ -1375,7 +1378,7 @@ export function generateLocalTeamStructure(
         winnerEntryId: null,
         matches: [...category.format.encounter.rubbers]
           .sort((a, b) => a.order - b.order)
-          .map((rubber, rubberIndex) => ({
+          .map((rubber) => ({
             id: localId("local-team-match"),
             encounterId,
             rubberKey: rubber.key,
@@ -1385,7 +1388,7 @@ export function generateLocalTeamStructure(
             bestOf: rubber.bestOf,
             pointTarget: rubber.pointTarget,
             scoringMode: rubber.scoringMode,
-            status: rubberIndex === 0 ? "ready" : "pending",
+            status: teamInitialRubberReady(category.format as TeamFormat, rubber.key) ? "ready" : "pending",
             winnerSide: null,
             scoreA: null,
             scoreB: null,
@@ -1504,7 +1507,7 @@ function makeTeamMatches(category: any, encounterId: string, ready: boolean) {
   const format = category.format as TeamFormat;
   return [...format.encounter.rubbers]
     .sort((a, b) => a.order - b.order)
-    .map((rubber, index) => ({
+    .map((rubber) => ({
       id: localId("local-team-match"),
       encounterId,
       rubberKey: rubber.key,
@@ -1514,7 +1517,7 @@ function makeTeamMatches(category: any, encounterId: string, ready: boolean) {
       bestOf: rubber.bestOf,
       pointTarget: rubber.pointTarget,
       scoringMode: rubber.scoringMode,
-      status: ready && index === 0 ? "ready" : "pending",
+      status: ready && teamInitialRubberReady(format, rubber.key) ? "ready" : "pending",
       winnerSide: null,
       scoreA: null,
       scoreB: null,
@@ -1579,13 +1582,11 @@ export function progressLocalTeamFinals(category: any) {
         } else if (nextStatus === "ready" && !encounter.matches.some((match: any) => Boolean(match.resultStatus))) {
           // Pending final rubbers already have stable IDs (including schedule bindings).
           // Activate them in place when the two qualifiers resolve.
-          const first = [...encounter.matches].sort((a: any, b: any) => Number(a.rubberOrder) - Number(b.rubberOrder))[0];
-          for (const match of encounter.matches) match.status = match === first ? "ready" : "pending";
+          for (const match of encounter.matches) match.status = teamInitialRubberReady(category.format, match.rubberKey) ? "ready" : "pending";
         }
         changed = true;
       } else if (nextStatus === "ready" && encounter.matches?.length && encounter.matches.every((match: any) => match.status === "pending" && !match.resultStatus)) {
-        const first = [...encounter.matches].sort((a: any, b: any) => Number(a.rubberOrder) - Number(b.rubberOrder))[0];
-        first.status = "ready";
+        for (const match of encounter.matches) match.status = teamInitialRubberReady(category.format, match.rubberKey) ? "ready" : "pending";
         changed = true;
       }
     }

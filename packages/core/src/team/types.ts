@@ -45,6 +45,8 @@ export type TeamEncounterConfig = {
   winnerRule: TeamEncounterWinnerRule;
   targetWins: number | null;
   playRemainingAfterClinched: boolean;
+  /** Optional parallel mixed-team waves. Older formats default to one court. */
+  courtsPerEncounter?: 1 | 2;
   rubbers: TeamRubberDefinition[];
 };
 
