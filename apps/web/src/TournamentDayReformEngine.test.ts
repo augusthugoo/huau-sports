@@ -1660,3 +1660,40 @@ describe("Team two-court operational QA", () => {
     expect(encounter.status).toBe("finished");
   });
 });
+
+
+describe("Senior +40 actual mixed doubles waves",()=>{
+  it("schedules the custom format and rejects a player used on both simultaneous mixed courts",()=>{
+    const qa=createSeniorTeamQaFixture(snapshot());
+    const category=qa.team.categories[0] as any;
+    category.format.encounter.rubbers=category.format.encounter.rubbers.map((r:any,i:number)=>i===2||i===3?{...r,key:`mixed${i}`,mode:"doubles",gender:"mixed"}:r);
+    generateLocalTeamStructure(qa,category.id,1);
+    setDayTeamCourts(qa,category.id,2);
+    const encounter=category.encounters[0];
+    const settings=qa.workspace.core.settings;
+    settings.dailyStart="08:00";settings.dailyEnd="23:00";settings.defaultMatchMinutes=20;
+    settings.minimumRestSlots=0;settings.preferredRestSlots=0;
+    const schedule=regenerateGlobalSchedule(qa);
+    const a=schedule.assignments.find(row=>row.unitId.endsWith(`:${encounter.id}`))!;
+    expect(a.courts).toHaveLength(2);
+    expect(a.rubbers[2]!.startAt).toBe(a.rubbers[3]!.startAt);
+    expect(a.rubbers[2]!.court).not.toBe(a.rubbers[3]!.court);
+    const play=(key:string,winner:"A"|"B",pairIndex=0)=>{
+      const match=encounter.matches.find((m:any)=>m.rubberKey===key);
+      const side=(id:string)=>{
+        const roster=category.entries.find((e:any)=>e.id===id).roster as any[];
+        const men=roster.filter(m=>m.sportGender==="male"),women=roster.filter(m=>m.sportGender==="female");
+        return match.competitionGender==="mixed"?[men[pairIndex].personId,women[pairIndex].personId]:(match.competitionGender==="male"?men:women).slice(0,2).map(m=>m.personId);
+      };
+      setLocalTeamResult(qa,category.id,encounter.id,match.id,[{scoreA:winner==="A"?15:9,scoreB:winner==="B"?15:9}],{sideAPlayerIds:side(encounter.entryAId),sideBPlayerIds:side(encounter.entryBId)});
+    };
+    play("wd","B");play("md","A");
+    play("mixed3","B",1);
+    expect(()=>play("mixed2","A",1)).toThrow("TEAM_RESULT_PLAYER_REPEATED_IN_PARALLEL_MATCH");
+    expect(encounter.matches.find((m:any)=>m.rubberKey==="mixed2").resultStatus).toBeFalsy();
+    play("mixed2","A",0);
+    expect(encounter.matches.find((m:any)=>m.rubberKey==="xd").status).toBe("ready");
+    play("xd","A",0);
+    expect(encounter.status).toBe("finished");
+  });
+});

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { actualTeamPlayerIds } from "./TeamResultParticipants";
 import {
   advanceLiveDraw,
   balancedGroupSizes,
@@ -20,6 +21,7 @@ import {
   scoreTeamEncounter,
   teamInitialRubberReady,
   teamRubberWaves,
+  teamParallelPeerKey,
   validateTeamLineup,
   validateTeamResultParticipants,
   type TeamResultParticipants,
@@ -1768,6 +1770,14 @@ export function setLocalTeamResult(
   const rosterB = category.entries.find((entry: any) => entry.id === encounter.entryBId)?.roster ?? [];
   const validation = validateTeamResultParticipants(definition, rosterA, rosterB, participants);
   if (!validation.valid) throw new Error(validation.issues.map(issue => issue.code).join(","));
+  const peerKey = teamParallelPeerKey(category.format as TeamFormat, definition.key);
+  const peer = peerKey ? encounter.matches.find((candidate: any) => candidate.rubberKey === peerKey) : undefined;
+  if (peer?.resultStatus) {
+    const used = new Set([...actualTeamPlayerIds(encounter,peer,"A"), ...actualTeamPlayerIds(encounter,peer,"B")]);
+    if ([...participants.sideAPlayerIds,...participants.sideBPlayerIds].some(id=>used.has(id))) {
+      throw new Error("TEAM_RESULT_PLAYER_REPEATED_IN_PARALLEL_MATCH");
+    }
+  }
   const outcome = validateTeamSets(match, definition.scoringMode, sets);
 
   if (match.resultStatus && encounter.stage === "group") {

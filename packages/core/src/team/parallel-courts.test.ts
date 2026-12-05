@@ -15,7 +15,9 @@ describe("two-court Team waves",()=>{
     expect(parseTeamFormat(format()).encounter.courtsPerEncounter).toBe(2);
     expect(teamRubberWaves(createSeniorTeamCupFormat()).map(w=>w.length)).toEqual([1,1,1,1,1]);
     expect(teamRubberWaves(format()).map(w=>w.length)).toEqual([2,2,1]);
-    const invalid=format();invalid.encounter.rubbers[1]!.gender="male";expect(validateTeamFormat(invalid).valid).toBe(false);
+    const generic=format();generic.encounter.rubbers[1]!.gender="male";expect(validateTeamFormat(generic).valid).toBe(true);
+    const invalid=format();invalid.encounter.winnerRule="first_to";invalid.encounter.targetWins=4;invalid.encounter.playRemainingAfterClinched=false;
+    expect(validateTeamFormat(invalid).valid).toBe(false);
   });
   it("accepts either result order in each wave but gates the next wave and XD",()=>{
     expect(score([]).rubbers.filter(r=>r.status==="ready").map(r=>r.definition.key)).toEqual(["md","wd"]);
@@ -45,5 +47,48 @@ describe("two-court Team waves",()=>{
     const locked=generateGlobalTournamentSchedule({settings,units:[strict],locks:[{unitId:a.unitId,court:a.court,courts:a.courts!,startAt:a.startAt,endAt:a.endAt}]});
     expect(locked.complete).toBe(true);expect(locked.assignments[0]!.courts).toEqual(a.courts);
     expect(generateGlobalTournamentSchedule({settings,units:[{...strict,reservedCourts:1}]}).complete).toBe(false);
+  });
+});
+
+
+describe("generic two-court Team formats",()=>{
+  it("accepts the actual +40 format and preserves conditional mixed scoring",()=>{
+    const f=format();
+    f.encounter.rubbers=f.encounter.rubbers.map((r,i)=>i===2||i===3?{...r,key:`mixed${i}`,mode:"doubles" as const,gender:"mixed" as const}:r);
+    expect(validateTeamFormat(f).valid).toBe(true);
+    const parsed=parseTeamFormat(f);
+    expect(teamRubberWaves(parsed).map(w=>w.map(r=>r.key))).toEqual([["md","wd"],["mixed2","mixed3"],["xd"]]);
+    const evaluate=(results:TeamRubberResult[])=>scoreTeamEncounter({format:parsed,entryAId:"A",entryBId:"B",results});
+    const first=[result("wd","B"),result("md","A")];
+    expect(evaluate(first).rubbers.filter(r=>r.status==="ready").map(r=>r.definition.key)).toEqual(["mixed2","mixed3"]);
+    expect(evaluate([...first,result("mixed3","B")]).rubbers[4]!.status).toBe("pending");
+    const tied=[...first,result("mixed3","B"),result("mixed2","A")];
+    expect(evaluate(tied).rubbers[4]!.status).toBe("ready");
+    expect(evaluate([...tied,result("xd","A")]).winnerEntryId).toBe("A");
+    expect(evaluate(["md","wd","mixed2","mixed3"].map(key=>result(key,"A"))).rubbers[4]!.status).toBe("skipped");
+  });
+  it("pairs arbitrary unconditional rubbers and isolates conditionals even in the middle",()=>{
+    const f=format();
+    f.encounter.rubbers[0]!.mode="singles";
+    f.encounter.rubbers[1]!.gender="open";
+    f.encounter.rubbers[2]!.play="if_tied";
+    f.encounter.rubbers[4]!.play="always";
+    f.encounter.rubbers[4]!.isTiebreaker=false;
+    expect(teamRubberWaves(f).map(w=>w.map(r=>r.key))).toEqual([["md","wd"],["ms"],["ws","xd"]]);
+    f.encounter.rubbers=f.encounter.rubbers.slice(0,3);
+    expect(teamRubberWaves(f).map(w=>w.length)).toEqual([2,1]);
+  });
+  it("starts two separate encounters simultaneously using all four courts",()=>{
+    const second={...series,id:"team2",participants:["c","d"]};
+    const plan=generateGlobalTournamentSchedule({settings:{...settings,courtCount:4},units:[series,second]});
+    expect(plan.complete).toBe(true);
+    const [a,b]=plan.assignments;
+    expect(a!.startAt).toBe(b!.startAt);
+    expect(new Set([...a!.courts!,...b!.courts!]).size).toBe(4);
+    for(const x of [a!,b!]){
+      expect(x.rubbers[0]!.court).toBe(x.rubbers[2]!.court);
+      expect(x.rubbers[1]!.court).toBe(x.rubbers[3]!.court);
+      expect(x.rubbers[2]!.startAt).toBe(x.rubbers[3]!.startAt);
+    }
   });
 });

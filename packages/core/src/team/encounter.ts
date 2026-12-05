@@ -11,21 +11,32 @@ function sortedRubbers(format: TeamFormat): TeamRubberDefinition[] {
   return [...format.encounter.rubbers].sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
 }
 
-/** A parallel wave only pairs disjoint gender divisions in the same mode.
- * Conditional rubbers always occupy their own final wave. */
+/** Pair consecutive unconditional rubbers by configured order, regardless of mode or gender.
+ * Conditional rubbers are isolated because their eligibility depends on earlier results. */
 export function teamRubberWaves(format: TeamFormat): TeamRubberDefinition[][] {
   const rubbers = sortedRubbers(format);
   if (format.encounter.courtsPerEncounter !== 2) return rubbers.map(rubber => [rubber]);
-  const pair = (a: TeamRubberDefinition | undefined, b: TeamRubberDefinition | undefined, mode: string) =>
-    Boolean(a && b && a.mode === mode && b.mode === mode && a.play === "always" && b.play === "always" &&
-      ((a.gender === "male" && b.gender === "female") || (a.gender === "female" && b.gender === "male")));
-  if (format.encounter.winnerRule !== "majority" || !format.encounter.playRemainingAfterClinched ||
-      (rubbers.length !== 4 && rubbers.length !== 5) ||
-      !pair(rubbers[0], rubbers[1], "doubles") || !pair(rubbers[2], rubbers[3], "singles") ||
-      (rubbers.length === 5 && (rubbers[4]!.mode !== "doubles" || rubbers[4]!.gender !== "mixed"))) {
-    throw new Error("TEAM_PARALLEL_FORMAT_UNSUPPORTED");
+  // A first-to format that stops immediately at its target cannot resolve simultaneous
+  // results unambiguously. Keep this explicit guard instead of silently changing its rules.
+  if (format.encounter.winnerRule === "first_to" && !format.encounter.playRemainingAfterClinched) {
+    throw new Error("TEAM_PARALLEL_FIRST_TO_REQUIRES_PLAY_REMAINING");
   }
-  return [rubbers.slice(0, 2), rubbers.slice(2, 4), ...(rubbers.length === 5 ? [rubbers.slice(4)] : [])];
+  const waves: TeamRubberDefinition[][] = [];
+  for (const rubber of rubbers) {
+    const previous = waves[waves.length - 1];
+    if (rubber.play === "always" && previous?.length === 1 && previous[0]!.play === "always") {
+      previous.push(rubber);
+    } else {
+      waves.push([rubber]);
+    }
+  }
+  return waves;
+}
+
+/** Other rubber in the same simultaneous wave, if there is one. */
+export function teamParallelPeerKey(format: TeamFormat, rubberKey: string): string | undefined {
+  const wave = teamRubberWaves(format).find(row => row.some(rubber => rubber.key === rubberKey));
+  return wave?.find(rubber => rubber.key !== rubberKey)?.key;
 }
 
 export function teamInitialRubberReady(format: TeamFormat, rubberKey: string): boolean {
@@ -114,6 +125,11 @@ export function scoreTeamEncounter(input: {
     let missingInWave = false;
     for (const rubber of wave) {
       const result = supplied.get(rubber.key) ?? null;
+      if (input.format.encounter.courtsPerEncounter === 2 && blockedByMissingResult) {
+        if (result !== null) throw new Error(`OUT_OF_ORDER_RUBBER_RESULT:${rubber.key}`);
+        states.push({ definition: rubber, status: "pending", result: null });
+        continue;
+      }
       if (alreadyClinched !== null && !input.format.encounter.playRemainingAfterClinched) {
         if (result !== null) throw new Error(`RESULT_AFTER_ENCOUNTER_CLINCHED:${rubber.key}`);
         states.push({ definition: rubber, status: "skipped", result: null });

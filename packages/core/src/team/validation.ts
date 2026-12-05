@@ -54,7 +54,7 @@ export function validateTeamFormat(format: TeamFormat): TeamValidationResult {
     pushIssue(issues, "TEAM_COURTS_INVALID", "encounter.courtsPerEncounter", "Choose one or two courts.");
   } else if (encounter.courtsPerEncounter === 2) {
     try { teamRubberWaves(format); } catch {
-      pushIssue(issues, "TEAM_PARALLEL_FORMAT_UNSUPPORTED", "encounter.courtsPerEncounter", "Two courts require male/female doubles, then male/female singles, and optional mixed doubles.");
+      pushIssue(issues, "TEAM_PARALLEL_FIRST_TO_REQUIRES_PLAY_REMAINING", "encounter.courtsPerEncounter", "A first-to format on two courts must play all remaining mandatory rubbers.");
     }
   }
 

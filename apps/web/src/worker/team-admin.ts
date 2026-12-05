@@ -8,6 +8,7 @@ import {
   scoreTeamEncounter,
   teamInitialRubberReady,
   teamRubberWaves,
+  teamParallelPeerKey,
   validateTeamLineup,
   validateTeamResultParticipants,
   type TeamResultInput,
@@ -1293,6 +1294,18 @@ async function saveTeamMatchResult(
   const validation = validateTeamResultParticipants(definition,rosterA,rosterB,body);
   if (!validation.valid) return json({ok:false,code:validation.issues[0]?.code ?? "TEAM_RESULT_PARTICIPANTS_INVALID"},{status:400});
 
+  const peerKey = teamParallelPeerKey(format,definition.key);
+  if (peerKey) {
+    const peerPlayers = await env.HUAU_DB.prepare(
+      `SELECT sm.organization_person_id as personId FROM match_side_members sm
+        JOIN matches m ON m.id=sm.match_id JOIN match_results mr ON mr.match_id=m.id
+        WHERE m.encounter_id=? AND m.rubber_key=? AND mr.result_status IN ('final','corrected')`,
+    ).bind(match.encounterId,peerKey).all<{personId:string}>();
+    const used = new Set(peerPlayers.results.map(row=>row.personId));
+    if ([...body.sideAPlayerIds,...body.sideBPlayerIds].some(id=>used.has(id))) {
+      return json({ok:false,code:"TEAM_RESULT_PLAYER_REPEATED_IN_PARALLEL_MATCH"},{status:400});
+    }
+  }
   const scoringResults: TeamRubberResult[] = previousEncounterResults.results
     .filter((row) => row.matchId !== match.id)
     .map((row) => ({
