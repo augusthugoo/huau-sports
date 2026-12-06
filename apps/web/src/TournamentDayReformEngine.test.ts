@@ -1692,8 +1692,33 @@ describe("Senior +40 actual mixed doubles waves",()=>{
     expect(()=>play("mixed2","A",1)).toThrow("TEAM_RESULT_PLAYER_REPEATED_IN_PARALLEL_MATCH");
     expect(encounter.matches.find((m:any)=>m.rubberKey==="mixed2").resultStatus).toBeFalsy();
     play("mixed2","A",0);
-    expect(encounter.matches.find((m:any)=>m.rubberKey==="xd").status).toBe("ready");
+    const decider=encounter.matches.find((m:any)=>m.rubberKey==="xd");
+    expect(decider.status).toBe("ready");
+    const later=()=>JSON.parse(JSON.stringify(encounter.matches.filter((m:any)=>!["md","xd"].includes(m.rubberKey))));
+    const preserved=later();
+    const slot=()=>qa.workspace.schedule.schedule.find((r:any)=>String(r.matchId)===String(decider.id));
+    const beforeSlot=JSON.parse(JSON.stringify(slot()));
+    const beforeIds=encounter.matches.map((m:any)=>m.id);
+    // 2-2 -> 1-3: cancel the unplayed decider but preserve all mandatory results.
+    play("md","B");
+    expect(later()).toEqual(preserved);
+    expect(encounter.matches.map((m:any)=>m.id)).toEqual(beforeIds);
+    expect(decider.status).toBe("skipped");
+    expect(decider.resultStatus).toBeFalsy();
+    expect(encounter.status).toBe("finished");
+    expect(encounter.winnerEntryId).toBe(encounter.entryBId);
+    expect(slot()).toEqual({...beforeSlot,status:"cancelled"});
+    // 1-3 -> 2-2: the same conditional slot becomes ready again.
+    play("md","A");
+    expect(later()).toEqual(preserved);
+    expect(decider.status).toBe("ready");
+    expect(encounter.winnerEntryId).toBeNull();
+    expect(slot()).toEqual({...beforeSlot,status:"bound"});
     play("xd","A",0);
     expect(encounter.status).toBe("finished");
+    // A played decider must not disappear silently when an earlier score changes.
+    const beforeRejected=JSON.parse(JSON.stringify(qa));
+    expect(()=>play("md","B")).toThrow("TEAM_RESULT_HAS_DOWNSTREAM_RUBBER");
+    expect(qa).toEqual(beforeRejected);
   });
 });

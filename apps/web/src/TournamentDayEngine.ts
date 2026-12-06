@@ -1780,12 +1780,57 @@ export function setLocalTeamResult(
   }
   const outcome = validateTeamSets(match, definition.scoringMode, sets);
 
+  // A later mandatory rubber is not automatically invalidated by a score correction.
+  // Validate the entire proposed encounter before changing any result or final phase.
+  const laterResult = encounter.matches.some(
+    (candidate: any) =>
+      Number(candidate.rubberOrder) > Number(match.rubberOrder) &&
+      Boolean(candidate.resultStatus),
+  );
+  const prospectiveEncounter = {
+    ...encounter,
+    matches: encounter.matches.map((candidate: any) =>
+      candidate.id === match.id
+        ? { ...candidate, scoreA: outcome.pointsA, scoreB: outcome.pointsB,
+            winnerSide: outcome.winnerSide, resultStatus: match.resultStatus ? "corrected" : "local" }
+        : candidate,
+    ),
+  };
+  let score: ReturnType<typeof scoreTeamEncounter>;
+  try {
+    score = teamEncounterResult(category.format, prospectiveEncounter);
+  } catch (error) {
+    if (match.resultStatus && laterResult) throw new Error("TEAM_RESULT_HAS_DOWNSTREAM_RUBBER");
+    throw error;
+  }
+  // Never reopen a cancelled conditional slot if it has since been reused.
+  if (match.resultStatus) {
+    const scheduleRows = snapshot.workspace.schedule.schedule as any[];
+    for (const state of score.rubbers) {
+      if (state.status === "skipped") continue;
+      const previous = encounter.matches.find((candidate: any) => candidate.rubberKey === state.definition.key);
+      if (previous?.status !== "skipped" || previous.scheduleStatus !== "cancelled") continue;
+      const slot = scheduleRows.find((row) =>
+        String(row.categoryId) === String(categoryId) &&
+        String(row.encounterId) === String(encounterId) &&
+        String(row.matchId ?? "") === String(previous.id),
+      );
+      if (slot?.courtLabel && scheduleRows.some((other) =>
+        other !== slot && other.status !== "cancelled" &&
+        String(other.courtLabel) === String(slot.courtLabel) &&
+        Number(other.startAt) < Number(slot.endAt) && Number(slot.startAt) < Number(other.endAt),
+      )) throw new Error("TEAM_RESULT_REOPEN_SLOT_CONFLICT");
+    }
+  }
+
   if (match.resultStatus && encounter.stage === "group") {
     const finalEncounters = category.encounters.filter((candidate: any) => candidate.stage !== "group");
     const downstreamResult = finalEncounters.some((candidate: any) =>
       candidate.matches.some((candidateMatch: any) => Boolean(candidateMatch.resultStatus)),
     );
-    if (downstreamResult) throw new Error("TEAM_RESULT_HAS_DOWNSTREAM_FINAL");
+    // This hotfix does not authorize rebuilding already-generated finals as a
+    // consequence of a newly allowed earlier-rubber correction.
+    if (downstreamResult || (laterResult && finalEncounters.length)) throw new Error("TEAM_RESULT_HAS_DOWNSTREAM_FINAL");
     if (finalEncounters.length) {
       category.encounters = category.encounters.filter((candidate: any) => candidate.stage === "group");
       category.competitionStatus = "group_stage";
@@ -1819,13 +1864,6 @@ export function setLocalTeamResult(
     if (hasDownstreamResult) throw new Error("TEAM_RESULT_HAS_DOWNSTREAM_ENCOUNTER");
   }
 
-  const laterResult = encounter.matches.some(
-    (candidate: any) =>
-      Number(candidate.rubberOrder) > Number(match.rubberOrder) &&
-      Boolean(candidate.resultStatus),
-  );
-  if (match.resultStatus && laterResult) throw new Error("TEAM_RESULT_HAS_DOWNSTREAM_RUBBER");
-
   match.participants = cloneDay(participants);
   match.sets = sets.map((set, index) => ({
     setNumber: index + 1,
@@ -1840,14 +1878,25 @@ export function setLocalTeamResult(
   match.status = "finished";
   match.scheduleStatus = "completed";
 
-  const score = teamEncounterResult(category.format, encounter);
+  const reopenedMatchIds = new Set<string>();
   score.rubbers.forEach((state) => {
     const row = encounter.matches.find(
       (candidate: any) => candidate.rubberKey === state.definition.key,
     );
     if (!row || row.resultStatus) return;
+    const wasSkipped = row.status === "skipped";
     row.status = state.status;
     if (state.status === "skipped") row.scheduleStatus = "cancelled";
+    else if (wasSkipped && row.scheduleStatus === "cancelled") {
+      // A corrected tie may reopen the existing reserved slot, not create a new one.
+      const scheduled = (snapshot.workspace.schedule.schedule as any[]).some((slot) =>
+        String(slot.categoryId) === String(categoryId) &&
+        String(slot.encounterId) === String(encounterId) &&
+        String(slot.matchId ?? "") === String(row.id),
+      );
+      row.scheduleStatus = scheduled ? "bound" : null;
+      if (scheduled) reopenedMatchIds.add(String(row.id));
+    }
   });
   encounter.status = score.complete ? "finished" : "in_progress";
   encounter.winnerEntryId = score.winnerEntryId;
@@ -1884,6 +1933,7 @@ export function setLocalTeamResult(
       const status = scheduleStatusByMatch.get(String(row.matchId ?? ""));
       if (status === "completed") return { ...row, status: "completed" };
       if (status === "cancelled") return { ...row, status: "cancelled" };
+      if (reopenedMatchIds.has(String(row.matchId ?? ""))) return { ...row, status: "bound" };
       return row;
     },
   );
