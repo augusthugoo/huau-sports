@@ -29,7 +29,7 @@ type Settings = {
   paymentType:"per_category"|"base_plus_extra"|"free";entryFeeMinor:number|null;baseFeeMinor:number|null;extraCategoryFeeMinor:number|null;registrationCloseAt:number|null;maxCategoriesPerPlayer:number|null;teamIndividualFeeMinor:number|null;teamFullFeeMinor:number|null;teamAdditionalParticipationMode:"full"|"extra"|"free";teamAdditionalFeeMinor:number|null;allowTeamAgeDivisionOverlap:number;
   minimumGroup:number;preferredGroup:number;maximumGroup:number;suggestedQualifiersPerGroup:number;seedingMethod:LegacySeedingMethod;minimumRestSlots:number;
 };
-type Category = {id:string;name:string;entryType:"individual"|"pair"|"team";competitionGender:string|null;minAge:number|null;maxAge:number|null;maxEntries:number|null;registrationStatus:"closed"|"open"|"waitlist_only";priceScope:"free"|"per_entry"|"per_person";priceMinor:number|null;currency:string|null;scheduledDate:string|null;sortOrder:number;structureLocked:number;formatVersionId:string|null;entryCount:number;competitionStatus:string|null;groupMatchCount:number;finishedGroupMatchCount:number;finalMatchCount:number;configJson:string|null};
+type Category = {id:string;name:string;entryType:"individual"|"pair"|"team";competitionGender:string|null;minAge:number|null;maxAge:number|null;duprMax?:number|null;maxEntries:number|null;registrationStatus:"closed"|"open"|"waitlist_only";priceScope:"free"|"per_entry"|"per_person";priceMinor:number|null;currency:string|null;scheduledDate:string|null;sortOrder:number;structureLocked:number;formatVersionId:string|null;entryCount:number;competitionStatus:string|null;groupMatchCount:number;finishedGroupMatchCount:number;finalMatchCount:number;configJson:string|null};
 type Entry = {id:string;categoryId:string;displayName:string;entryType:string;status:string;seedRating:number;sourceKind?:string|null;sourceKey?:string|null;members:string|null};
 type Player = {id:string;organizationPersonId:string|null;userId:string|null;displayName:string;club:string;contact:string;sportGender:"male"|"female"|"unspecified";duprSingles:number;duprDoubles:number;paymentStatus:"pending"|"paid";playerStatus:"pending"|"confirmed";notes:string;sortOrder:number};
 type Assignment = {playerProfileId:string;categoryId:string;partnerProfileId:string|null};
@@ -921,6 +921,8 @@ function pairIssues(detail:Detail,category:Category){const assignments=detail.pl
 function inferCategory(name:string){const n=name.toLowerCase();return {entryType:n.includes("single")?"individual":"pair",competitionGender:n.includes("mixto")?"mixed":n.includes("femen")?"female":n.includes("mascul")?"male":"open"};}
 function Categories({detail,locale,busy,act}:{detail:Detail;locale:Locale;busy:boolean;act:ActionRunner}){
   const [preset,setPreset]=useState<string>(LEGACY_CATEGORY_PRESETS[0]);
+  const [customEntryType,setCustomEntryType]=useState<"individual"|"pair"|"team">("individual");
+  const createEntryType=preset==="custom"?customEntryType:inferCategory(preset).entryType;
   const create=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault();
     const f=new FormData(e.currentTarget);
@@ -942,6 +944,7 @@ function Categories({detail,locale,busy,act}:{detail:Detail;locale:Locale;busy:b
         entryType,
         competitionGender,
         scheduledDate:scheduledDate||null,
+        duprMax:entryType==="team"?null:String(f.get("duprMax")??"").trim()?Number(f.get("duprMax")):null,
         currency:currencyCode(detail.categories.find((category)=>category.currency)?.currency),
       }),
     }));
@@ -969,11 +972,11 @@ function Categories({detail,locale,busy,act}:{detail:Detail;locale:Locale;busy:b
         </label>
         {preset==="custom"&&<>
           <Field n="custom" l={text(locale,"Nombre","Name")} required/>
-          <Select n="entryType" l={text(locale,"Modalidad","Mode")} value="individual" options={[
-            ["individual",text(locale,"Individual","Individual")],
-            ["pair",text(locale,"Pareja","Pair")],
-            ["team",text(locale,"Equipo","Team")],
-          ]}/>
+          <label><span>{text(locale,"Modalidad","Mode")}</span><select name="entryType" value={customEntryType} onChange={e=>setCustomEntryType(e.target.value as "individual"|"pair"|"team")}>
+            <option value="individual">{text(locale,"Individual","Individual")}</option>
+            <option value="pair">{text(locale,"Pareja","Pair")}</option>
+            <option value="team">{text(locale,"Equipo","Team")}</option>
+          </select></label>
           <Select n="competitionGender" l={text(locale,"Género","Gender")} value="open" options={[
             ["open","Open"],
             ["male",text(locale,"Masculino","Male")],
@@ -982,6 +985,7 @@ function Categories({detail,locale,busy,act}:{detail:Detail;locale:Locale;busy:b
           ]}/>
         </>}
         <Field n="scheduledDate" l={text(locale,"Jornada","Day")} type="date" value={iso(detail.tournament.startAt)}/>
+        {createEntryType!=="team"&&<CategoryDuprField locale={locale} entryType={createEntryType}/>}
         <button className="light" disabled={busy}>{text(locale,"Agregar","Add")}</button>
       </form>
     </article>
@@ -991,6 +995,11 @@ function Categories({detail,locale,busy,act}:{detail:Detail;locale:Locale;busy:b
       )}
     </div>
   </section>;
+}
+
+function CategoryDuprField({locale,entryType,value}:{locale:Locale;entryType:string;value?:number|null}){
+  const label=entryType==="individual"?"Singles":"Doubles";
+  return <label><span>{text(locale,`DUPR máximo ${label} (vacío = sin límite)`,`Maximum ${label} DUPR (blank = unlimited)`)}</span><input name="duprMax" type="number" min="0.001" max="8" step="0.001" defaultValue={value==null?"":String(value)} placeholder={text(locale,"Sin límite","No limit")}/></label>;
 }
 
 function CategoryCard({category,index,detail,locale,busy,act}:{category:Category;index:number;detail:Detail;locale:Locale;busy:boolean;act:ActionRunner}){
@@ -1006,6 +1015,7 @@ function CategoryCard({category,index,detail,locale,busy,act}:{category:Category
     await act(()=>withImpactMethod(locale,`/api/admin/categories/${category.id}`,"PUT",{
       name:f.get("name"),entryType:f.get("entryType"),competitionGender:f.get("competitionGender"),scheduledDate:f.get("scheduledDate")||null,
       minAge:f.get("minAge")?Number(f.get("minAge")):null,maxAge:f.get("maxAge")?Number(f.get("maxAge")):null,maxEntries:f.get("maxEntries")?Number(f.get("maxEntries")):null,
+      duprMax:category.entryType==="team"?null:String(f.get("duprMax")??"").trim()?Number(f.get("duprMax")):null,
       registrationStatus:f.get("registrationStatus"),priceScope,priceMinor,currency:currencyCode(f.get("currency")),
     }));
   };
@@ -1016,6 +1026,7 @@ function CategoryCard({category,index,detail,locale,busy,act}:{category:Category
     <details><summary>{text(locale,"Editar categoría","Edit category")}</summary><form className="tpw-form" onSubmit={save}>
       <div className="four"><Field n="name" l={text(locale,"Nombre","Name")} value={category.name} required/><Select n="entryType" l={text(locale,"Modalidad","Mode")} value={category.entryType} options={category.entryType==="team"?[["team",text(locale,"Equipo","Team")]]:[["individual",text(locale,"Individual","Individual")],["pair",text(locale,"Pareja","Pair")]]}/><Select n="competitionGender" l={text(locale,"Género","Gender")} value={category.competitionGender||"open"} options={[["open","Open"],["male",text(locale,"Masculino","Male")],["female",text(locale,"Femenino","Female")],["mixed",text(locale,"Mixto","Mixed")]]}/><Field n="scheduledDate" l={text(locale,"Jornada","Day")} type="date" value={category.scheduledDate||iso(detail.tournament.startAt)}/></div>
       <div className="registration-category-settings"><div className="eyebrow">ONLINE REGISTRATION</div>
+        {category.entryType!=="team"&&<div className="two"><CategoryDuprField locale={locale} entryType={category.entryType} value={category.duprMax??null}/><p className="muted">{text(locale,"El límite es inclusivo y se aplica a cada jugador según la modalidad guardada. Podés jugar en categorías superiores sin límite.","The limit is inclusive and applies to each player according to the saved mode. Players may enter higher, unrestricted categories.")}</p></div>}
         <div className="four"><label><span>{text(locale,"Inscripción","Registration")}</span><select name="registrationStatus" defaultValue={category.registrationStatus||"closed"}><option value="closed">{text(locale,"Cerrada","Closed")}</option><option value="open" disabled={registrationLocked}>{text(locale,"Abierta","Open")}</option><option value="waitlist_only" disabled={registrationLocked}>Waitlist only</option></select></label><Field n="maxEntries" l={text(locale,"Cupo (vacío = sin límite)","Capacity (blank = unlimited)")} type="number" value={category.maxEntries===null?"":String(category.maxEntries)}/><Field n="minAge" l={text(locale,"Edad mínima","Minimum age")} type="number" value={category.minAge===null?"":String(category.minAge)}/><Field n="maxAge" l={text(locale,"Edad máxima","Maximum age")} type="number" value={category.maxAge===null?"":String(category.maxAge)}/></div>
         <div className="three"><Select n="priceMode" l={text(locale,"Precio","Price")} value={categoryPriceMode(category)} options={[["inherit",text(locale,"Usar configuración del torneo","Use tournament settings")],["free",text(locale,"Gratis (solo esta categoría)","Free (this category only)")],["per_entry",text(locale,"Por inscripción","Per entry")],["per_person",text(locale,"Por persona","Per person")]]}/><Field n="price" l={text(locale,"Importe de override","Override amount")} type="number" step="0.01" value={category.priceMinor===null||category.priceScope==="free"?"":String(category.priceMinor/100)}/><Field n="currency" l={text(locale,"Moneda","Currency")} value={category.currency||"UYU"}/></div>
         {registrationLocked&&<p className="warning-line">{text(locale,"La estructura competitiva está bloqueada: podés cerrar inscripciones, pero no abrirlas de nuevo sin reiniciar la competencia.","The competition structure is locked: registrations can be closed, but cannot be reopened without resetting the competition.")}</p>}<p className="muted">{registrationPricingSummary(detail.settings,locale,currencyCode(detail.categories.find((item)=>item.currency)?.currency))} {text(locale,"Elegí un override sólo si esta categoría debe cobrar distinto.","Choose an override only if this category should charge differently.")}</p>

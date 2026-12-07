@@ -96,6 +96,7 @@ type PublicCategory = {
   formatKind: "standard" | "team" | null;
   formatConfig: unknown;
   explanationSchemaVersion: number | null;
+  duprMax?: number | null;
   registrationBlockedCode: string | null;
   viewerAlreadyRegistered: boolean;
   publicParticipantCount: number;
@@ -196,6 +197,8 @@ function codeCopy(locale: Locale, code: string) {
     NO_CATEGORIES_SELECTED: ["Seleccioná al menos una categoría.", "Select at least one category."],
     DUPR_REQUIRED: ["Completá tu DUPR de Singles y Dobles en tu perfil antes de inscribirte.", "Add your Singles and Doubles DUPR to your profile before registering."],
     DUPR_LIMIT_EXCEEDED: ["Tu DUPR supera el máximo configurado para este torneo. Necesitás una Wild Card de la organización.", "Your DUPR is above this tournament limit. You need an organizer Wild Card."],
+    CATEGORY_DUPR_REQUIRED: ["Completá el DUPR de la modalidad en tu perfil para inscribirte en esta categoría.", "Add the rating for this mode to your profile to enter this category."],
+    CATEGORY_DUPR_LIMIT_EXCEEDED: ["Tu DUPR supera el máximo de esta categoría. Podés elegir una categoría superior o consultar a la organización.", "Your rating exceeds this category limit. Choose a higher division or contact the organizer."],
     INVALID_DUPR: ["Revisá los valores de DUPR ingresados.", "Check the DUPR values you entered."],
     INVALID_DUPR_ID: ["Revisá tu DUPR ID.", "Check your DUPR ID."],
     REGULATIONS_ACCEPTANCE_REQUIRED: ["Leé y aceptá el reglamento del torneo antes de confirmar.", "Read and accept the tournament regulations before confirming."],
@@ -219,6 +222,8 @@ function tournamentStatusCopy(locale: Locale, status: string) {
 }
 
 function blockedButtonCopy(locale: Locale, code: string) {
+  if (code === "CATEGORY_DUPR_REQUIRED") return tr(locale, "Completá tu DUPR", "Add your DUPR");
+  if (code === "CATEGORY_DUPR_LIMIT_EXCEEDED") return tr(locale, "Supera el DUPR máximo", "Above DUPR limit");
   if (code === "COMPETITION_STRUCTURE_LOCKED") return tr(locale, "Competencia cerrada", "Competition locked");
   if (code === "REGISTRATION_DEADLINE_PASSED") return tr(locale, "Inscripciones cerradas", "Registration closed");
   if (code === "TOURNAMENT_REGISTRATION_CLOSED") return tr(locale, "Torneo cerrado", "Tournament closed");
@@ -534,7 +539,7 @@ export function PublicTournamentRegistration({ slug, locale, go, authenticated =
   const duprMissing = duprSinglesMissing || duprDoublesMissing;
   const noDuprAllowedAndEmpty = data.eligibilityPolicy.allowNoDupr && duprSinglesMissing && duprDoublesMissing;
   const duprNeedsAttention = data.eligibilityPolicy.duprRequired && ((duprMissing && !noDuprAllowedAndEmpty) || (!duprMissing && !data.viewer.wildCard && data.eligibilityPolicy.duprMax !== null && ((data.viewer.profile?.duprSingles ?? 0) > data.eligibilityPolicy.duprMax || (data.viewer.profile?.duprDoubles ?? 0) > data.eligibilityPolicy.duprMax)));
-  const profileNeededSomewhere = data.viewer.authenticated && (duprNeedsAttention || data.categories.some((category) => !category.registrationBlockedCode && categoryNeedsProfile(category, data.viewer.profile, data.eligibilityPolicy.duprRequired, data.eligibilityPolicy.allowNoDupr)));
+  const profileNeededSomewhere = data.viewer.authenticated && (duprNeedsAttention || data.categories.some((category) => category.registrationBlockedCode === "CATEGORY_DUPR_REQUIRED" || (!category.registrationBlockedCode && categoryNeedsProfile(category, data.viewer.profile, data.eligibilityPolicy.duprRequired, data.eligibilityPolicy.allowNoDupr))));
   const explanationCategory = explanationCategoryId ? data.categories.find((category) => category.id === explanationCategoryId) ?? null : null;
   const modalExplanation = explanationCategory
     ? explanationForPersistedFormat(explanationCategory.formatKind, explanationCategory.formatConfig, locale)
@@ -696,7 +701,7 @@ export function PublicTournamentRegistration({ slug, locale, go, authenticated =
       {notice && <div className="registration-notice">{notice}</div>}
       {error && <div className="registration-alert">{error}</div>}
       <div className="public-v3-context-notes">
-        {data.eligibilityPolicy.duprRequired && <div className="registration-limit-note">{tr(locale, `DUPR máximo ${data.eligibilityPolicy.duprMax?.toFixed(3) ?? "—"}${data.eligibilityPolicy.duprAsOfDate ? ` · referencia ${data.eligibilityPolicy.duprAsOfDate}` : ""}${data.viewer.wildCard ? " · Wild Card autorizada" : ""}`, `DUPR max ${data.eligibilityPolicy.duprMax?.toFixed(3) ?? "—"}${data.eligibilityPolicy.duprAsOfDate ? ` · as of ${data.eligibilityPolicy.duprAsOfDate}` : ""}${data.viewer.wildCard ? " · Wild Card authorized" : ""}`)}</div>}
+        {data.eligibilityPolicy.duprRequired && <div className="registration-limit-note">{tr(locale, `DUPR ${data.eligibilityPolicy.duprMax == null ? "requerido" : `máximo ${data.eligibilityPolicy.duprMax.toFixed(3)}`}${data.eligibilityPolicy.duprAsOfDate ? ` · referencia ${data.eligibilityPolicy.duprAsOfDate}` : ""}${data.viewer.wildCard ? " · Wild Card autorizada" : ""}`, `DUPR ${data.eligibilityPolicy.duprMax == null ? "required" : `max ${data.eligibilityPolicy.duprMax.toFixed(3)}`}${data.eligibilityPolicy.duprAsOfDate ? ` · as of ${data.eligibilityPolicy.duprAsOfDate}` : ""}${data.viewer.wildCard ? " · Wild Card authorized" : ""}`)}</div>}
         {data.viewer.authenticated && data.maxCategoriesPerPlayer !== null && <div className="registration-limit-note">{tr(locale, `Categorías: ${data.activeCategoryCount + selected.length}/${data.maxCategoriesPerPlayer}`, `Categories: ${data.activeCategoryCount + selected.length}/${data.maxCategoriesPerPlayer}`)}</div>}
       </div>
       {profileNeededSomewhere && <EligibilityProfileCard locale={locale} profile={data.viewer.profile} busy={busy === "profile"} onSave={saveProfile} allowNoDupr={data.eligibilityPolicy.allowNoDupr} />}
@@ -728,6 +733,7 @@ export function PublicTournamentRegistration({ slug, locale, go, authenticated =
                         <span>{categoryEntryCopy(locale, category.entryType)}</span>
                         <span>{categoryGenderCopy(locale, category.competitionGender)}</span>
                         {ageLabel && <span>{ageLabel}</span>}
+                        {category.duprMax != null && <span>{tr(locale, `DUPR ${category.entryType === "individual" ? "Singles" : "Doubles"} máx. ${category.duprMax.toFixed(3)}`, `Max ${category.entryType === "individual" ? "Singles" : "Doubles"} DUPR ${category.duprMax.toFixed(3)}`)}</span>}
                       </div>
                     </div>
                     <div className="public-v3-category-detail">

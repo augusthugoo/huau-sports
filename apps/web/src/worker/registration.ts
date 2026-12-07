@@ -1,3 +1,4 @@
+import { categoryDuprViolation } from "../CategoryDuprPolicy";
 import {
   capacityDecision,
   categoryLimitReached,
@@ -44,6 +45,7 @@ type CategoryRow = RegistrationCategoryRule & {
   id: string;
   tournamentId: string;
   name: string;
+  duprMax?: number | null;
   structureLocked: number;
   formatVersionId: string | null;
 };
@@ -219,7 +221,7 @@ async function tournamentById(env: Env, id: string) {
 
 async function categoryById(env: Env, id: string) {
   return env.HUAU_DB.prepare(
-    `SELECT id,tournament_id as tournamentId,name,entry_type as entryType,competition_gender as competitionGender,min_age as minAge,max_age as maxAge,max_entries as maxEntries,registration_status as registrationStatus,price_scope as priceScope,price_minor as priceMinor,currency,structure_locked as structureLocked,format_version_id as formatVersionId FROM tournament_categories WHERE id=?`,
+    `SELECT id,tournament_id as tournamentId,name,entry_type as entryType,competition_gender as competitionGender,min_age as minAge,max_age as maxAge,dupr_max as duprMax,max_entries as maxEntries,registration_status as registrationStatus,price_scope as priceScope,price_minor as priceMinor,currency,structure_locked as structureLocked,format_version_id as formatVersionId FROM tournament_categories WHERE id=?`,
   ).bind(id).first<CategoryRow>();
 }
 
@@ -953,7 +955,7 @@ type PublicTournamentCoreCategory = CategoryRow & {
 };
 
 type PublicTournamentCoreSnapshot = {
-  version: 1;
+  version: 2;
   generatedAt: number;
   validUntil: number;
   tournament: TournamentRow;
@@ -976,7 +978,7 @@ async function buildPublicTournamentCore(
     publicInfoForTournament(env, tournament.id),
     env.HUAU_DB.prepare(
       `SELECT tc.id,tc.tournament_id as tournamentId,tc.name,tc.entry_type as entryType,tc.competition_gender as competitionGender,
-              tc.min_age as minAge,tc.max_age as maxAge,tc.max_entries as maxEntries,tc.registration_status as registrationStatus,
+              tc.min_age as minAge,tc.max_age as maxAge,tc.dupr_max as duprMax,tc.max_entries as maxEntries,tc.registration_status as registrationStatus,
               tc.price_scope as priceScope,tc.price_minor as priceMinor,tc.currency,tc.structure_locked as structureLocked,
               tc.format_version_id as formatVersionId,tc.scheduled_date as scheduledDate,
               fv.format_kind as formatKind,fv.config_json as formatConfigJson,
@@ -990,7 +992,7 @@ async function buildPublicTournamentCore(
 
   const generatedAt = now();
   const snapshot: PublicTournamentCoreSnapshot = {
-    version: 1,
+    version: 2,
     generatedAt,
     validUntil: generatedAt + 300,
     tournament,
@@ -1023,7 +1025,7 @@ async function publicTournamentCoreBySlug(
     try {
       const snapshot = JSON.parse(await cached.text()) as PublicTournamentCoreSnapshot;
       if (
-        snapshot.version === 1 &&
+        snapshot.version === 2 &&
         snapshot.tournament?.slug === slug &&
         snapshot.tournament?.visibility === "public" &&
         Number(snapshot.validUntil) > now()
@@ -1464,9 +1466,10 @@ async function publicTournament(slug: string, request: Request, env: Env, access
   const activeTeamCategoryCount = viewerState?.[2].activeTeamCategoryCount ?? 0;
   const activeAgeTeamDivisionCount = viewerState?.[2].activeAgeTeamDivisionCount ?? 0;
   const viewerHasWildCard = viewerState?.[3] ?? false;
-  const duprBlockedCode = currentUser ? duprPolicyViolation(settings, profile, viewerHasWildCard) : null;
+  const tournamentDuprBlockedCode = currentUser ? duprPolicyViolation(settings, profile, viewerHasWildCard) : null;
 
   const publicCategories = categories.map((category) => {
+    const duprBlockedCode = tournamentDuprBlockedCode ?? (currentUser ? categoryDuprViolation(category, profile, viewerHasWildCard) : null);
     const preview = category.priceMinor !== null
       ? {
           priceScope: category.priceScope,
@@ -1638,6 +1641,8 @@ async function batchRegistration(tournamentId: string, request: Request, env: En
       const category = await categoryById(env, selection.categoryId);
       if (!category) throw new Error("CATEGORY_NOT_FOUND");
       await validateRegistrationCommon(env, tournament, category, user);
+      const categoryDuprCode = categoryDuprViolation(category, registrationProfile, registrationWildCard);
+      if (categoryDuprCode) throw new Error(categoryDuprCode);
       if (category.entryType === "team" && (category.minAge !== null || category.maxAge !== null)) {
         if (teamAgeDivisionOverlapBlocked({
           allowOverlap: Boolean(settings.allowTeamAgeDivisionOverlap),
@@ -1707,7 +1712,7 @@ async function createRegistration(tournamentId: string, categoryId: string, requ
     const acceptedRegulationsVersion = settings.regulationsText.trim() ? settings.regulationsVersion : null;
     const registrationProfile = await profileForUser(env,user.id);
     const registrationWildCard = await hasTournamentWildCard(env,tournamentId,user.id);
-    const duprCode = duprPolicyViolation(settings,registrationProfile,registrationWildCard);
+    const duprCode = duprPolicyViolation(settings,registrationProfile,registrationWildCard) ?? categoryDuprViolation(category,registrationProfile,registrationWildCard);
     if (duprCode) throw new Error(duprCode);
     const activeCount = await activeCategoryCountForUser(env, tournamentId, user.id);
     if (categoryLimitReached(settings.maxCategoriesPerPlayer, activeCount)) throw new Error("MAX_CATEGORIES_REACHED");
@@ -1787,10 +1792,17 @@ async function createTeamForRegistration(registrationId: string, request: Reques
 }
 
 async function pairCompatibility(env: Env, category: CategoryRow, sourceUserId: string, targetUserId: string) {
-  if (category.competitionGender !== "mixed") return true;
+  if (category.competitionGender !== "mixed" && category.duprMax == null) return true;
   const [source, target] = await Promise.all([profileForUser(env, sourceUserId), profileForUser(env, targetUserId)]);
   if (!source || !target) return false;
-  return [source.sportGender, target.sportGender].sort().join(",") === "female,male";
+  if (category.duprMax != null) {
+    const [sourceWildCard, targetWildCard] = await Promise.all([
+      hasTournamentWildCard(env, category.tournamentId, sourceUserId),
+      hasTournamentWildCard(env, category.tournamentId, targetUserId),
+    ]);
+    if (categoryDuprViolation(category, source, sourceWildCard) || categoryDuprViolation(category, target, targetWildCard)) return false;
+  }
+  return category.competitionGender !== "mixed" || [source.sportGender, target.sportGender].sort().join(",") === "female,male";
 }
 
 async function registrationCandidates(registrationId: string, request: Request, env: Env, access: AccessHelpers) {
@@ -1811,6 +1823,8 @@ async function registrationCandidates(registrationId: string, request: Request, 
   const candidates = await env.HUAU_DB.prepare(
     `SELECT tr.id as registrationId,tr.user_id as userId,tr.status,tr.final_amount_minor as finalAmountMinor,u.name,u.email,
             up.birth_date as birthDate,COALESCE(up.sport_gender,'unspecified') as sportGender,
+            up.dupr_singles as duprSingles,up.dupr_doubles as duprDoubles,
+            EXISTS(SELECT 1 FROM tournament_wild_cards wc WHERE wc.tournament_id=tr.tournament_id AND wc.user_id=tr.user_id) as hasWildCard,
             CASE WHEN up.user_id IS NULL THEN 0 ELSE 1 END as hasProfile,
             (SELECT rmi.status FROM registration_match_invitations rmi
               WHERE rmi.inviter_registration_id=? AND rmi.invitee_registration_id=tr.id
@@ -1831,10 +1845,16 @@ async function registrationCandidates(registrationId: string, request: Request, 
     birthDate: string | null;
     sportGender: string;
     hasProfile: number;
+    duprSingles: number | null;
+    duprDoubles: number | null;
+    hasWildCard: number;
     invitationStatus: string | null;
   }>();
 
   let filtered = candidates.results;
+  if (category.entryType === "pair" && category.duprMax != null) {
+    filtered = filtered.filter(candidate => !categoryDuprViolation(category,candidate,Boolean(candidate.hasWildCard)));
+  }
 
   if (category.entryType === "pair" && category.competitionGender === "mixed") {
     const sourceProfile = await profileForUser(env, source.userId);
@@ -1908,8 +1928,8 @@ async function registrationCandidates(registrationId: string, request: Request, 
   return json({
     ok: true,
     candidates: [
-      ...filtered.map(({ hasProfile, ...candidate }) => {
-        void hasProfile;
+      ...filtered.map(({ hasProfile, duprSingles, duprDoubles, hasWildCard, ...candidate }) => {
+        void hasProfile; void duprSingles; void duprDoubles; void hasWildCard;
         return { ...candidate, paymentReady: candidate.finalAmountMinor === 0 || candidate.status === "confirmed" };
       }),
       ...manualCandidates,

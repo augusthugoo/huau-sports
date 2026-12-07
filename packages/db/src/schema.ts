@@ -357,6 +357,7 @@ export const tournamentCategories = sqliteTable(
     maxEntries: integer("max_entries"),
     minAge: integer("min_age"),
     maxAge: integer("max_age"),
+    duprMax: real("dupr_max"),
     registrationStatus: text("registration_status", { enum: ["closed", "open", "waitlist_only"] }).notNull(),
     priceScope: text("price_scope", { enum: ["free", "per_entry", "per_person"] }).notNull(),
     priceMinor: integer("price_minor"),

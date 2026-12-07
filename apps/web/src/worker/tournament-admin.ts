@@ -1,3 +1,4 @@
+import { isValidCategoryDuprMax, categoryDuprMode } from "../CategoryDuprPolicy";
 import {
   advanceLiveDraw,
   balancedGroupSizes,
@@ -48,6 +49,7 @@ type CategoryRow = {
   competitionGender: "male" | "female" | "mixed" | "open" | null;
   minAge: number | null;
   maxAge: number | null;
+  duprMax?: number | null;
   maxEntries: number | null;
   registrationStatus: "closed" | "open" | "waitlist_only";
   priceScope: "free" | "per_entry" | "per_person";
@@ -204,7 +206,7 @@ async function categoryForAccess(
     access.requireUser(request, env),
     env.HUAU_DB.prepare(
       `SELECT tc.id, tc.tournament_id as tournamentId, tc.name, tc.entry_type as entryType,
-              tc.competition_gender as competitionGender, tc.min_age as minAge, tc.max_age as maxAge,
+              tc.competition_gender as competitionGender, tc.min_age as minAge, tc.max_age as maxAge, tc.dupr_max as duprMax,
               tc.max_entries as maxEntries, tc.registration_status as registrationStatus,
               tc.price_scope as priceScope, tc.price_minor as priceMinor, tc.currency,
               tc.scheduled_date as scheduledDate, tc.sort_order as sortOrder,
@@ -1960,6 +1962,7 @@ type WorkspaceCategoryRow = {
   competitionGender: string | null;
   minAge: number | null;
   maxAge: number | null;
+  duprMax?: number | null;
   maxEntries: number | null;
   registrationStatus: "closed" | "open" | "waitlist_only";
   priceScope: "free" | "per_entry" | "per_person";
@@ -1992,7 +1995,7 @@ async function tournamentWorkspaceCore(env: Env, tournament: TournamentRow) {
   const [settings, categoryBase, entryCounts, assignmentCounts, pairIssues, encounterCounts, summary, hero] = await Promise.all([
     readTournamentSettings(env, tournament.id),
     env.HUAU_DB.prepare(
-      `SELECT tc.id,tc.name,tc.entry_type as entryType,tc.competition_gender as competitionGender,tc.min_age as minAge,tc.max_age as maxAge,
+      `SELECT tc.id,tc.name,tc.entry_type as entryType,tc.competition_gender as competitionGender,tc.min_age as minAge,tc.max_age as maxAge,tc.dupr_max as duprMax,
               tc.max_entries as maxEntries,tc.registration_status as registrationStatus,tc.price_scope as priceScope,tc.price_minor as priceMinor,
               tc.currency,tc.scheduled_date as scheduledDate,tc.sort_order as sortOrder,tc.structure_locked as structureLocked,
               tc.format_version_id as formatVersionId,f.config_json as configJson,c.status as competitionStatus
@@ -2828,7 +2831,7 @@ async function tournamentDetail(env: Env, tournamentId: string) {
   const settings = await readTournamentSettings(env, tournamentId);
   const [categories, entries, groups, matchRows, schedule, snapshots, players, drawSessions, assignments, sets] = await Promise.all([
     env.HUAU_DB.prepare(
-      `SELECT tc.id,tc.name,tc.entry_type as entryType,tc.competition_gender as competitionGender,tc.min_age as minAge,tc.max_age as maxAge,tc.max_entries as maxEntries,tc.registration_status as registrationStatus,tc.price_scope as priceScope,tc.price_minor as priceMinor,tc.currency,tc.scheduled_date as scheduledDate,
+      `SELECT tc.id,tc.name,tc.entry_type as entryType,tc.competition_gender as competitionGender,tc.min_age as minAge,tc.max_age as maxAge,tc.dupr_max as duprMax,tc.max_entries as maxEntries,tc.registration_status as registrationStatus,tc.price_scope as priceScope,tc.price_minor as priceMinor,tc.currency,tc.scheduled_date as scheduledDate,
               tc.sort_order as sortOrder,tc.structure_locked as structureLocked,tc.format_version_id as formatVersionId,
               f.config_json as configJson,
               (SELECT COUNT(*) FROM tournament_entries e WHERE e.category_id=tc.id AND e.status NOT IN ('withdrawn','rejected')) as entryCount,
@@ -2985,7 +2988,7 @@ async function restoreSnapshot(
   }
 
   const currentCategory = await env.HUAU_DB.prepare(
-    `SELECT id,tournament_id as tournamentId,name,entry_type as entryType,competition_gender as competitionGender,min_age as minAge,max_age as maxAge,max_entries as maxEntries,registration_status as registrationStatus,price_scope as priceScope,price_minor as priceMinor,currency,
+    `SELECT id,tournament_id as tournamentId,name,entry_type as entryType,competition_gender as competitionGender,min_age as minAge,max_age as maxAge,dupr_max as duprMax,max_entries as maxEntries,registration_status as registrationStatus,price_scope as priceScope,price_minor as priceMinor,currency,
             scheduled_date as scheduledDate,sort_order as sortOrder,structure_locked as structureLocked,format_version_id as formatVersionId
        FROM tournament_categories WHERE id=?`,
   ).bind(snapshot.scopeId).first<CategoryRow>();
@@ -3007,10 +3010,10 @@ async function restoreSnapshot(
     statements.push(env.HUAU_DB.prepare(`DELETE FROM tournament_categories WHERE id=?`).bind(snapshot.scopeId));
     statements.push(env.HUAU_DB.prepare(
       `INSERT INTO tournament_categories
-       (id,tournament_id,name,entry_type,competition_gender,min_age,max_age,max_entries,registration_status,price_scope,price_minor,currency,format_version_id,scheduled_date,sort_order,structure_locked,created_at,updated_at,version)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       (id,tournament_id,name,entry_type,competition_gender,min_age,max_age,dupr_max,max_entries,registration_status,price_scope,price_minor,currency,format_version_id,scheduled_date,sort_order,structure_locked,created_at,updated_at,version)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).bind(
-      category.id, category.tournament_id, category.name, category.entry_type, category.competition_gender, category.min_age ?? null, category.max_age ?? null, category.max_entries,
+      category.id, category.tournament_id, category.name, category.entry_type, category.competition_gender, category.min_age ?? null, category.max_age ?? null, Object.prototype.hasOwnProperty.call(category,"dupr_max") ? category.dupr_max ?? null : currentCategory?.duprMax ?? null, category.max_entries,
       category.registration_status, category.price_scope, category.price_minor, category.currency, null,
       category.scheduled_date, category.sort_order, category.structure_locked, category.created_at, unixNow(), category.version,
     ));
@@ -3690,7 +3693,7 @@ export async function handleTournamentAdminApi(
     const categoryId=decodeURIComponent(categoryRoute[1]!);
     const accessResult=await categoryForAccess(categoryId,request,env,access);
     if(accessResult instanceof Response)return accessResult;
-    const body: {name?:string;entryType?:"individual"|"pair"|"team";competitionGender?:string|null;scheduledDate?:string|null;minAge?:number|null;maxAge?:number|null;maxEntries?:number|null;registrationStatus?:"closed"|"open"|"waitlist_only";priceScope?:"free"|"per_entry"|"per_person";priceMinor?:number|null;currency?:string|null;confirmImpact?:boolean} = await readJson<{name?:string;entryType?:"individual"|"pair"|"team";competitionGender?:string|null;scheduledDate?:string|null;minAge?:number|null;maxAge?:number|null;maxEntries?:number|null;registrationStatus?:"closed"|"open"|"waitlist_only";priceScope?:"free"|"per_entry"|"per_person";priceMinor?:number|null;currency?:string|null;confirmImpact?:boolean}>(request).catch(()=>({}));
+    const body: {name?:string;entryType?:"individual"|"pair"|"team";competitionGender?:string|null;scheduledDate?:string|null;minAge?:number|null;maxAge?:number|null;duprMax?:number|null;maxEntries?:number|null;registrationStatus?:"closed"|"open"|"waitlist_only";priceScope?:"free"|"per_entry"|"per_person";priceMinor?:number|null;currency?:string|null;confirmImpact?:boolean} = await readJson<{name?:string;entryType?:"individual"|"pair"|"team";competitionGender?:string|null;scheduledDate?:string|null;minAge?:number|null;maxAge?:number|null;duprMax?:number|null;maxEntries?:number|null;registrationStatus?:"closed"|"open"|"waitlist_only";priceScope?:"free"|"per_entry"|"per_person";priceMinor?:number|null;currency?:string|null;confirmImpact?:boolean}>(request).catch(()=>({}));
     if(request.method==="DELETE"){
       if(accessResult.category.structureLocked&&!body.confirmImpact)return json({ok:false,code:"STRUCTURE_CHANGE_CONFIRM_REQUIRED",impact:"Eliminar esta categoría borra su estructura competitiva. HUAU guardará un snapshot primero."},{status:409});
       // Category deletion is always destructive, even before a draw exists.
@@ -3702,6 +3705,9 @@ export async function handleTournamentAdminApi(
       return json({ok:true});
     }
     const nextEntryType=body.entryType??accessResult.category.entryType;
+    const nextCategoryDuprMax=body.duprMax===undefined?(accessResult.category.duprMax??null):body.duprMax;
+    if(!isValidCategoryDuprMax(nextCategoryDuprMax))return json({ok:false,code:"INVALID_DUPR_MAX"},{status:400});
+    if(nextCategoryDuprMax!==null&&!categoryDuprMode(nextEntryType))return json({ok:false,code:"CATEGORY_DUPR_TEAM_UNSUPPORTED"},{status:400});
     const structural=nextEntryType!==accessResult.category.entryType || (body.competitionGender!==undefined&&body.competitionGender!==accessResult.category.competitionGender);
     if(structural&&accessResult.category.structureLocked&&!body.confirmImpact)return json({ok:false,code:"STRUCTURE_CHANGE_CONFIRM_REQUIRED",impact:"Cambiar modalidad o género invalida el sorteo y cronograma. HUAU guardará un snapshot primero."},{status:409});
     if(structural&&accessResult.category.structureLocked){await snapshotCategory(env,accessResult.tournament,accessResult.category,accessResult.user.id,"Before category structural edit");await invalidateCategoryCompetition(env,categoryId);}
@@ -3713,7 +3719,7 @@ export async function handleTournamentAdminApi(
     if(registrationOpening&&(accessResult.tournament.structureLocked||accessResult.category.structureLocked))return json({ok:false,code:"COMPETITION_STRUCTURE_LOCKED"},{status:409});
     const nextPriceScope=body.priceScope??accessResult.category.priceScope;
     const nextPriceMinor=body.priceMinor===undefined?accessResult.category.priceMinor:body.priceMinor;
-    await env.HUAU_DB.prepare(`UPDATE tournament_categories SET name=COALESCE(?,name),entry_type=?,competition_gender=?,scheduled_date=?,min_age=?,max_age=?,max_entries=?,registration_status=?,price_scope=?,price_minor=?,currency=?,updated_at=?,version=version+1 WHERE id=?`).bind(body.name?.trim()||null,nextEntryType,body.competitionGender===undefined?accessResult.category.competitionGender:body.competitionGender,scheduledDate,minAge,maxAge,body.maxEntries===undefined?accessResult.category.maxEntries:body.maxEntries,nextRegistrationStatus,nextPriceScope,nextPriceMinor,body.currency===undefined?accessResult.category.currency:body.currency,unixNow(),categoryId).run();
+    await env.HUAU_DB.prepare(`UPDATE tournament_categories SET name=COALESCE(?,name),entry_type=?,competition_gender=?,scheduled_date=?,min_age=?,max_age=?,dupr_max=?,max_entries=?,registration_status=?,price_scope=?,price_minor=?,currency=?,updated_at=?,version=version+1 WHERE id=?`).bind(body.name?.trim()||null,nextEntryType,body.competitionGender===undefined?accessResult.category.competitionGender:body.competitionGender,scheduledDate,minAge,maxAge,nextCategoryDuprMax,body.maxEntries===undefined?accessResult.category.maxEntries:body.maxEntries,nextRegistrationStatus,nextPriceScope,nextPriceMinor,body.currency===undefined?accessResult.category.currency:body.currency,unixNow(),categoryId).run();
     if(nextEntryType!==accessResult.category.entryType)await syncDerivedEntriesForCategory(env,categoryId,accessResult.user.id);
     if(structural||scheduledDateChanged){const settings=await readTournamentSettings(env,accessResult.tournament.id);await regenerateTournamentSchedule(env,accessResult.tournament,accessResult.user.id,settings.dailyStart);}
     await invalidatePublicTournamentSnapshot(env, accessResult.tournament.slug);
@@ -3811,15 +3817,18 @@ export async function handleTournamentAdminApi(
     const tournamentId = decodeURIComponent(categoryCreate[1]!);
     const accessResult = await tournamentForAccess(tournamentId, request, env, access);
     if (accessResult instanceof Response) return accessResult;
-    const body = await readJson<{ name?: string; entryType?: string; competitionGender?: string | null; scheduledDate?: string | null; minAge?:number|null;maxAge?:number|null;maxEntries?:number|null;registrationStatus?:"closed"|"open"|"waitlist_only";priceScope?:"free"|"per_entry"|"per_person";priceMinor?:number|null;currency?:string|null }>(request);
+    const body = await readJson<{ name?: string; entryType?: string; competitionGender?: string | null; scheduledDate?: string | null; minAge?:number|null;maxAge?:number|null;duprMax?:number|null;maxEntries?:number|null;registrationStatus?:"closed"|"open"|"waitlist_only";priceScope?:"free"|"per_entry"|"per_person";priceMinor?:number|null;currency?:string|null }>(request);
     const name = body.name?.trim();
     if (!name || !["individual","pair","team"].includes(body.entryType ?? "")) return json({ ok: false, code: "INVALID_CATEGORY" }, { status: 400 });
+    const categoryDuprMax=body.duprMax===undefined?null:body.duprMax;
+    if(!isValidCategoryDuprMax(categoryDuprMax))return json({ok:false,code:"INVALID_DUPR_MAX"},{status:400});
+    if(categoryDuprMax!==null&&!categoryDuprMode(body.entryType??""))return json({ok:false,code:"CATEGORY_DUPR_TEAM_UNSUPPORTED"},{status:400});
     const sortRow = await env.HUAU_DB.prepare(`SELECT COALESCE(MAX(sort_order),-1)+1 as nextSort FROM tournament_categories WHERE tournament_id=?`).bind(tournamentId).first<{ nextSort: number }>();
     const categoryId = uuid(); const stamp=unixNow();
     await env.HUAU_DB.prepare(
-      `INSERT INTO tournament_categories (id,tournament_id,name,entry_type,competition_gender,min_age,max_age,max_entries,registration_status,price_scope,price_minor,currency,format_version_id,scheduled_date,sort_order,structure_locked,created_at,updated_at,version)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?, ?,0,?,?,1)`,
-    ).bind(categoryId,tournamentId,name,body.entryType,body.competitionGender ?? null,body.minAge??null,body.maxAge??null,body.maxEntries??null,body.registrationStatus??"closed",body.priceScope??"free",body.priceMinor??null,body.currency??"UYU",body.scheduledDate ?? null,sortRow?.nextSort ?? 0,stamp,stamp).run();
+      `INSERT INTO tournament_categories (id,tournament_id,name,entry_type,competition_gender,min_age,max_age,dupr_max,max_entries,registration_status,price_scope,price_minor,currency,format_version_id,scheduled_date,sort_order,structure_locked,created_at,updated_at,version)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?, ?,0,?,?,1)`,
+    ).bind(categoryId,tournamentId,name,body.entryType,body.competitionGender ?? null,body.minAge??null,body.maxAge??null,categoryDuprMax,body.maxEntries??null,body.registrationStatus??"closed",body.priceScope??"free",body.priceMinor??null,body.currency??"UYU",body.scheduledDate ?? null,sortRow?.nextSort ?? 0,stamp,stamp).run();
     await env.HUAU_DB.prepare(`UPDATE tournaments SET working_revision=working_revision+1,updated_at=? WHERE id=?`).bind(stamp,tournamentId).run();
     await invalidatePublicTournamentSnapshot(env, accessResult.tournament.slug);
     return json({ ok:true, category:{ id:categoryId,name } },{status:201});
