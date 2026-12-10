@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { categoryDuprMode, categoryDuprViolation, isValidCategoryDuprMax } from "./CategoryDuprPolicy";
+import { categoryDuprMode, categoryDuprViolation, isValidCategoryDuprMax, tournamentDuprViolation } from "./CategoryDuprPolicy";
 
 describe("category DUPR eligibility", () => {
   const singles = {entryType:"individual",duprMax:3.6};
@@ -41,5 +41,39 @@ describe("category DUPR eligibility", () => {
   it("rejects invalid administrative input",()=>{
     for(const value of [0,-1,8.001,3.7001,NaN,Infinity,"3.7",true,{},undefined]) expect(isValidCategoryDuprMax(value)).toBe(false);
     for(const value of [null,0.001,2,3.6,3.7,3.701,8]) expect(isValidCategoryDuprMax(value)).toBe(true);
+  });
+});
+
+describe("DUPR account and NR eligibility", () => {
+  const required = {duprRequired:true, allowNoDupr:false, duprMax:3.7};
+  const nr = {duprId:"AB12C3",duprSingles:null,duprDoubles:0};
+  const cappedSingles = {entryType:"individual",duprMax:3.7};
+  const cappedDoubles = {entryType:"pair",duprMax:3.7};
+  it("accepts ID with both NR, including capped categories",()=>{
+    expect(tournamentDuprViolation(required,nr)).toBeNull();
+    expect(categoryDuprViolation(cappedSingles,nr)).toBeNull();
+    expect(categoryDuprViolation(cappedDoubles,nr)).toBeNull();
+  });
+  it("applies the known rating even if the other discipline is NR",()=>{
+    const player={...nr,duprDoubles:3.701};
+    expect(tournamentDuprViolation(required,player)).toBe("DUPR_LIMIT_EXCEEDED");
+    expect(categoryDuprViolation(cappedSingles,player)).toBeNull();
+    expect(categoryDuprViolation(cappedDoubles,player)).toBe("CATEGORY_DUPR_LIMIT_EXCEEDED");
+    expect(categoryDuprViolation(cappedDoubles,player,true)).toBeNull();
+    expect(tournamentDuprViolation(required,player,true)).toBeNull();
+  });
+  it("respects opt-out and does not treat whitespace as an ID",()=>{
+    const player={duprId:"   ",duprSingles:null,duprDoubles:0};
+    expect(tournamentDuprViolation(required,player)).toBe("DUPR_REQUIRED");
+    expect(tournamentDuprViolation({...required,allowNoDupr:true},player)).toBeNull();
+    expect(categoryDuprViolation(cappedSingles,player,true)).toBe("CATEGORY_DUPR_REQUIRED");
+    expect(tournamentDuprViolation(required,{...player,duprSingles:3.5,duprDoubles:3.5})).toBe("DUPR_REQUIRED");
+  });
+  it("rejects invalid values even with ID and wildcard",()=>{
+    for(const value of [-1,8.001,NaN,Infinity]){
+      const player={...nr,duprSingles:value};
+      expect(tournamentDuprViolation(required,player,true)).toBe("DUPR_REQUIRED");
+      expect(categoryDuprViolation(cappedSingles,player,true)).toBe("CATEGORY_DUPR_REQUIRED");
+    }
   });
 });

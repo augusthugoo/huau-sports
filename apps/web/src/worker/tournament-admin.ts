@@ -313,6 +313,7 @@ type PlayerProfileRow = {
   contact: string;
   duprSingles: number;
   duprDoubles: number;
+  duprId?: string | null;
   paymentStatus: "pending" | "paid";
   playerStatus: "pending" | "confirmed";
   sportGender: "male" | "female" | "unspecified";
@@ -2077,13 +2078,13 @@ async function tournamentWorkspaceCore(env: Env, tournament: TournamentRow) {
   };
 }
 
-async function tournamentWorkspaceParticipants(env: Env, tournament: TournamentRow) {
+async function tournamentWorkspaceParticipants(env: Env, tournament: TournamentRow, includeDuprId = false) {
   const [players, playerCategories] = await Promise.all([
     env.HUAU_DB.prepare(
       `SELECT p.id,p.tournament_id as tournamentId,p.organization_person_id as organizationPersonId,op.user_id as userId,p.display_name as displayName,p.club,p.contact,
-              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,p.payment_status as paymentStatus,p.player_status as playerStatus,
+              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles${includeDuprId ? ",up.dupr_id as duprId" : ""},p.payment_status as paymentStatus,p.player_status as playerStatus,
               COALESCE(op.sport_gender,'unspecified') as sportGender,p.notes,p.sort_order as sortOrder,p.created_at as createdAt,p.updated_at as updatedAt
-         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id
+         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id${includeDuprId ? " LEFT JOIN user_profiles up ON up.user_id=op.user_id" : ""}
         WHERE p.tournament_id=? ORDER BY p.sort_order,p.display_name`,
     ).bind(tournament.id).all<PlayerProfileRow>(),
     loadPlayerAssignments(env, tournament.id),
@@ -2305,10 +2306,10 @@ type WorkspaceCommitBody = {
   confirmImpact?: boolean;
 };
 
-async function tournamentWorkspaceBundle(env: Env, tournament: TournamentRow) {
+async function tournamentWorkspaceBundle(env: Env, tournament: TournamentRow, includeDuprId = false) {
   const [core, participants, standard, schedule, recovery] = await Promise.all([
     tournamentWorkspaceCore(env, tournament),
-    tournamentWorkspaceParticipants(env, tournament),
+    tournamentWorkspaceParticipants(env, tournament, includeDuprId),
     tournamentWorkspaceStandard(env, tournament),
     tournamentWorkspaceSchedule(env, tournament),
     tournamentWorkspaceRecovery(env, tournament),
@@ -2431,7 +2432,7 @@ async function commitTournamentWorkspace(
   }
   const operations = [...byMatch.values()];
   if (!operations.length) {
-    return json({ ok: true, ...(await tournamentWorkspaceBundle(env, accessResult.tournament)) });
+    return json({ ok: true, ...(await tournamentWorkspaceBundle(env, accessResult.tournament, true)) });
   }
 
   const matchIds = operations.map((operation) => operation.matchId);
@@ -2738,7 +2739,7 @@ async function commitTournamentWorkspace(
 
   const refreshed = await reloadTournamentRow(env, accessResult.tournament.id);
   if (!refreshed) return json({ ok: false, code: "TOURNAMENT_NOT_FOUND" }, { status: 404 });
-  return json({ ok: true, ...(await tournamentWorkspaceBundle(env, refreshed)) });
+  return json({ ok: true, ...(await tournamentWorkspaceBundle(env, refreshed, true)) });
 }
 
 async function tournamentCoreDetail(env: Env, tournament: TournamentRow) {
@@ -2804,9 +2805,9 @@ async function tournamentParticipantsCore(env: Env, tournament: TournamentRow) {
   const [players, assignments] = await Promise.all([
     env.HUAU_DB.prepare(
       `SELECT p.id,p.tournament_id as tournamentId,p.organization_person_id as organizationPersonId,op.user_id as userId,p.display_name as displayName,p.club,p.contact,
-              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,p.payment_status as paymentStatus,p.player_status as playerStatus,
+              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,up.dupr_id as duprId,p.payment_status as paymentStatus,p.player_status as playerStatus,
               COALESCE(op.sport_gender,'unspecified') as sportGender,p.notes,p.sort_order as sortOrder,p.created_at as createdAt,p.updated_at as updatedAt
-         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id
+         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id LEFT JOIN user_profiles up ON up.user_id=op.user_id
         WHERE p.tournament_id=? ORDER BY p.sort_order,p.display_name`,
     ).bind(tournament.id).all<PlayerProfileRow>(),
     loadPlayerAssignments(env, tournament.id),
@@ -3303,7 +3304,7 @@ export async function handleTournamentAdminApi(
     const tournamentId = decodeURIComponent(workspaceBootstrapRoute[1]!);
     const accessResult = await tournamentForAccess(tournamentId, request, env, access);
     if (accessResult instanceof Response) return accessResult;
-    return json({ ok: true, ...(await tournamentWorkspaceBundle(env, accessResult.tournament)) });
+    return json({ ok: true, ...(await tournamentWorkspaceBundle(env, accessResult.tournament, true)) });
   }
 
   const workspaceCommitRoute = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/workspace\/commit$/);
@@ -3321,7 +3322,7 @@ export async function handleTournamentAdminApi(
     const accessResult = await tournamentForAccess(tournamentId, request, env, access);
     if (accessResult instanceof Response) return accessResult;
     if (view === "core") return json({ ok: true, ...(await tournamentWorkspaceCore(env, accessResult.tournament)) });
-    if (view === "participants") return json({ ok: true, ...(await tournamentWorkspaceParticipants(env, accessResult.tournament)) });
+    if (view === "participants") return json({ ok: true, ...(await tournamentWorkspaceParticipants(env, accessResult.tournament, true)) });
     if (view === "standard") return json({ ok: true, ...(await tournamentWorkspaceStandard(env, accessResult.tournament)) });
     if (view === "schedule") return json({ ok: true, ...(await tournamentWorkspaceSchedule(env, accessResult.tournament)) });
     return json({ ok: true, ...(await tournamentWorkspaceRecovery(env, accessResult.tournament)) });

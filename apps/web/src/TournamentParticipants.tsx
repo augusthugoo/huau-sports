@@ -20,6 +20,7 @@ type Player = {
   sportGender: "male" | "female" | "unspecified";
   duprSingles: number;
   duprDoubles: number;
+  duprId?: string | null;
   playerStatus: "pending" | "confirmed";
   notes: string;
 };
@@ -383,6 +384,7 @@ function ParticipantCard({ participant, locale, tournamentId, categories, player
 
   return <article className="participant-card">
     <header className="participant-card-head"><div className="participant-identity"><strong>{participant.name}</strong><span>{participant.email || participant.player?.club || tr(locale,"Sin contacto","No contact")}</span></div><div className="participant-state-grid"><ParticipantState label={tr(locale,"Inscripción","Registration")} value={registrationLabel(participant.registrations, locale)} tone={registrationTone(participant.registrations)}/><ParticipantState label={tr(locale,"Competencia","Competition")} value={participant.player ? tr(locale,"Ficha activa","Active profile") : tr(locale,"Sin ficha","No profile")} tone={participant.player ? "strong" : "neutral"}/><ParticipantState label={tr(locale,"Pago","Payment")} value={paymentLabel(participant.orders, locale)} tone={paymentTone(participant.orders)}/></div></header>
+    {participant.player && <div className="participant-tags"><span>DUPR ID: {participant.player.duprId || tr(locale,"Sin ID","No ID")}</span></div>}
     {categoryNames.length > 0 && <div className="participant-tags">{categoryNames.map((name) => <span key={name}>{name}</span>)}</div>}
     <details className="participant-manage"><summary>{tr(locale,"Administrar participante","Manage participant")}</summary>
       <div className="participant-manage-grid">

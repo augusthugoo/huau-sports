@@ -1,3 +1,5 @@
+import { hasDuprId, isDuprNR, tournamentDuprViolation } from "./CategoryDuprPolicy";
+import { DuprRatingField } from "./DuprRatingField";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { registrationPriceMinor, resolveRegistrationPricing, resolveTeamIndividualPrice } from "@huau/core";
@@ -195,9 +197,9 @@ function codeCopy(locale: Locale, code: string) {
     CREATE_TEAM_FIRST: ["Primero creá tu equipo.", "Create your team first."],
     CAPTAIN_REQUIRED: ["Sólo el capitán puede invitar jugadores.", "Only the captain can invite players."],
     NO_CATEGORIES_SELECTED: ["Seleccioná al menos una categoría.", "Select at least one category."],
-    DUPR_REQUIRED: ["Completá tu DUPR de Singles y Dobles en tu perfil antes de inscribirte.", "Add your Singles and Doubles DUPR to your profile before registering."],
+    DUPR_REQUIRED: ["Ingresá tu DUPR ID. Si todavía no tenés rating, marcá NR.", "Enter your DUPR ID. If not rated yet, mark NR."],
     DUPR_LIMIT_EXCEEDED: ["Tu DUPR supera el máximo configurado para este torneo. Necesitás una Wild Card de la organización.", "Your DUPR is above this tournament limit. You need an organizer Wild Card."],
-    CATEGORY_DUPR_REQUIRED: ["Completá el DUPR de la modalidad en tu perfil para inscribirte en esta categoría.", "Add the rating for this mode to your profile to enter this category."],
+    CATEGORY_DUPR_REQUIRED: ["Completá tu DUPR ID o el rating de esta modalidad para inscribirte.", "Enter your DUPR ID or the rating for this discipline to register."],
     CATEGORY_DUPR_LIMIT_EXCEEDED: ["Tu DUPR supera el máximo de esta categoría. Podés elegir una categoría superior o consultar a la organización.", "Your rating exceeds this category limit. Choose a higher division or contact the organizer."],
     INVALID_DUPR: ["Revisá los valores de DUPR ingresados.", "Check the DUPR values you entered."],
     INVALID_DUPR_ID: ["Revisá tu DUPR ID.", "Check your DUPR ID."],
@@ -272,11 +274,7 @@ function categoryNeedsProfile(category: Pick<PublicCategory, "minAge" | "maxAge"
   if (!profile) return true;
   const needsBirth = (category.minAge !== null || category.maxAge !== null) && !profile.birthDate;
   const gendered = ["male", "female", "mixed"].includes(category.competitionGender ?? "");
-  const singlesMissing = profile.duprSingles === null || profile.duprSingles <= 0;
-  const doublesMissing = profile.duprDoubles === null || profile.duprDoubles <= 0;
-  const missingDupr = singlesMissing || doublesMissing;
-  const explicitlyNoDupr = allowNoDupr && singlesMissing && doublesMissing;
-  const needsDupr = requireDupr && missingDupr && !explicitlyNoDupr;
+  const needsDupr = tournamentDuprViolation({duprRequired:requireDupr,duprMax:null,allowNoDupr},profile) === "DUPR_REQUIRED";
   return needsBirth || (gendered && profile.sportGender === "unspecified") || needsDupr;
 }
 
@@ -295,7 +293,7 @@ function EligibilityProfileCard({
   compact?: boolean;
   allowNoDupr?: boolean;
 }) {
-  const [noDupr, setNoDupr] = useState(Boolean(allowNoDupr && (profile?.duprSingles ?? 0) <= 0 && (profile?.duprDoubles ?? 0) <= 0));
+  const [noDupr, setNoDupr] = useState(Boolean(allowNoDupr && profile && !hasDuprId(profile) && isDuprNR(profile.duprSingles) && isDuprNR(profile.duprDoubles)));
   return (
     <section className="registration-profile-card">
       <div>
@@ -309,7 +307,8 @@ function EligibilityProfileCard({
         <label><span>{tr(locale, "Género deportivo", "Sport gender")}</span><select name="sportGender" defaultValue={profile?.sportGender ?? "unspecified"}><option value="unspecified">{tr(locale, "Sin especificar", "Unspecified")}</option><option value="male">{tr(locale, "Masculino", "Male")}</option><option value="female">{tr(locale, "Femenino", "Female")}</option></select></label>
         {allowNoDupr && <label className="registration-no-dupr"><span>{tr(locale, "¿No tenés DUPR?", "Don't have DUPR?")}</span><span className="registration-no-dupr-choice"><input name="noDupr" type="checkbox" value="1" checked={noDupr} onChange={(event) => setNoDupr(event.target.checked)} /><span>{tr(locale, "No tengo DUPR", "I don't have DUPR")}</span></span></label>}
         <label><span>DUPR ID</span><input name="duprId" type="text" maxLength={80} disabled={noDupr} defaultValue={profile?.duprId ?? ""} placeholder={tr(locale, "Tu ID de jugador en DUPR", "Your DUPR player ID")} /></label>
-        <div className="two"><label><span>DUPR Singles</span><input name="duprSingles" type="number" min="0" max="8" step="0.001" disabled={noDupr} defaultValue={profile?.duprSingles ?? ""}/></label><label><span>DUPR Doubles</span><input name="duprDoubles" type="number" min="0" max="8" step="0.001" disabled={noDupr} defaultValue={profile?.duprDoubles ?? ""}/></label></div>
+        <div className="two"><DuprRatingField locale={locale} name="duprSingles" value={profile?.duprSingles} disabled={noDupr}/><DuprRatingField locale={locale} name="duprDoubles" value={profile?.duprDoubles} disabled={noDupr}/></div>
+        <p className="muted">{tr(locale,"Si ya tenés una cuenta DUPR pero todavía no tenés rating, ingresá tu ID y marcá NR en cada modalidad que corresponda.","If you have a DUPR account but no rating yet, enter your ID and mark NR for each applicable discipline.")}</p>
         <button className="light" disabled={busy}>{busy ? "…" : tr(locale, "Guardar perfil", "Save profile")}</button>
       </form>
     </section>
@@ -534,11 +533,7 @@ export function PublicTournamentRegistration({ slug, locale, go, authenticated =
 
   if (!data) return <main className="public-tournament-page public-tournament-page-v3"><PlayerPublicHeader locale={locale} go={go} authenticated={authenticated} onLogin={login} onSignOut={onSignOut}/>{error ? <div className="registration-alert">{error}</div> : <div className="public-phase-loading">{tr(locale, "Cargando torneo…", "Loading tournament…")}</div>}</main>;
 
-  const duprSinglesMissing = !data.viewer.profile || data.viewer.profile.duprSingles === null || data.viewer.profile.duprSingles <= 0;
-  const duprDoublesMissing = !data.viewer.profile || data.viewer.profile.duprDoubles === null || data.viewer.profile.duprDoubles <= 0;
-  const duprMissing = duprSinglesMissing || duprDoublesMissing;
-  const noDuprAllowedAndEmpty = data.eligibilityPolicy.allowNoDupr && duprSinglesMissing && duprDoublesMissing;
-  const duprNeedsAttention = data.eligibilityPolicy.duprRequired && ((duprMissing && !noDuprAllowedAndEmpty) || (!duprMissing && !data.viewer.wildCard && data.eligibilityPolicy.duprMax !== null && ((data.viewer.profile?.duprSingles ?? 0) > data.eligibilityPolicy.duprMax || (data.viewer.profile?.duprDoubles ?? 0) > data.eligibilityPolicy.duprMax)));
+  const duprNeedsAttention = Boolean(tournamentDuprViolation(data.eligibilityPolicy,data.viewer.profile,data.viewer.wildCard));
   const profileNeededSomewhere = data.viewer.authenticated && (duprNeedsAttention || data.categories.some((category) => category.registrationBlockedCode === "CATEGORY_DUPR_REQUIRED" || (!category.registrationBlockedCode && categoryNeedsProfile(category, data.viewer.profile, data.eligibilityPolicy.duprRequired, data.eligibilityPolicy.allowNoDupr))));
   const explanationCategory = explanationCategoryId ? data.categories.find((category) => category.id === explanationCategoryId) ?? null : null;
   const modalExplanation = explanationCategory
@@ -1209,7 +1204,7 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
 
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setBusy("profile"); const form = new FormData(event.currentTarget);
-    try { await api("/api/me/profile", { method: "PUT", body: JSON.stringify({ phone: form.get("phone") || null, birthDate: form.get("birthDate") || null, sportGender: form.get("sportGender"), duprSingles: String(form.get("duprSingles")||"").trim()?Number(form.get("duprSingles")):null, duprDoubles: String(form.get("duprDoubles")||"").trim()?Number(form.get("duprDoubles")):null }) }); setProfileNeeded(false); await Promise.all([load(), onProfileSaved?.() ?? Promise.resolve()]); }
+    try { await api("/api/me/profile", { method: "PUT", body: JSON.stringify({ phone: form.get("phone") || null, birthDate: form.get("birthDate") || null, sportGender: form.get("sportGender"), duprId: String(form.get("duprId")||"").trim()||null, duprSingles: String(form.get("duprSingles")||"").trim()?Number(form.get("duprSingles")):null, duprDoubles: String(form.get("duprDoubles")||"").trim()?Number(form.get("duprDoubles")):null }) }); setProfileNeeded(false); await Promise.all([load(), onProfileSaved?.() ?? Promise.resolve()]); }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "PROFILE_UPDATE_FAILED")); }
     finally { setBusy(""); }
   };

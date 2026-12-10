@@ -1,3 +1,4 @@
+import { DuprRatingField } from "./DuprRatingField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { authClient } from "./lib/auth-client";
@@ -740,28 +741,8 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
                 </label>
 
                 <div className="two">
-                  <label>
-                    <span>DUPR Singles</span>
-                    <input
-                      name="duprSingles"
-                      type="number"
-                      min="0"
-                      max="8"
-                      step="0.001"
-                      defaultValue={me?.profile?.duprSingles===null||me?.profile?.duprSingles===undefined?"":String(me.profile.duprSingles)}
-                    />
-                  </label>
-                  <label>
-                    <span>DUPR Doubles</span>
-                    <input
-                      name="duprDoubles"
-                      type="number"
-                      min="0"
-                      max="8"
-                      step="0.001"
-                      defaultValue={me?.profile?.duprDoubles===null||me?.profile?.duprDoubles===undefined?"":String(me.profile.duprDoubles)}
-                    />
-                  </label>
+                  <DuprRatingField locale={locale} name="duprSingles" value={me?.profile?.duprSingles}/>
+                  <DuprRatingField locale={locale} name="duprDoubles" value={me?.profile?.duprDoubles}/>
                 </div>
 
                 <div className="form-actions">
@@ -786,16 +767,16 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
               <div className="player-v2-data-row">
                 <span>Singles</span>
                 <strong>
-                  {me?.profile?.duprSingles===null||me?.profile?.duprSingles===undefined
-                    ? "—"
+                  {me?.profile?.duprSingles===null||me?.profile?.duprSingles===undefined||me.profile.duprSingles===0
+                    ? (me?.profile?.duprId?"NR":"—")
                     : me.profile.duprSingles.toFixed(3)}
                 </strong>
               </div>
               <div className="player-v2-data-row">
                 <span>Doubles</span>
                 <strong>
-                  {me?.profile?.duprDoubles===null||me?.profile?.duprDoubles===undefined
-                    ? "—"
+                  {me?.profile?.duprDoubles===null||me?.profile?.duprDoubles===undefined||me.profile.duprDoubles===0
+                    ? (me?.profile?.duprId?"NR":"—")
                     : me.profile.duprDoubles.toFixed(3)}
                 </strong>
               </div>

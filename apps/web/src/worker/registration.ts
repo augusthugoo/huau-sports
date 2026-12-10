@@ -1,4 +1,4 @@
-import { categoryDuprViolation } from "../CategoryDuprPolicy";
+import { categoryDuprViolation, hasDuprId, tournamentDuprViolation } from "../CategoryDuprPolicy";
 import {
   capacityDecision,
   categoryLimitReached,
@@ -375,15 +375,7 @@ async function hasTournamentWildCard(env: Env, tournamentId: string, userId: str
 }
 
 function duprPolicyViolation(settings: PricingSettingsRow, profile: ProfileRow | null, hasWildCard: boolean): string | null {
-  if (!settings.duprRequired) return null;
-  const singlesMissing = !profile || profile.duprSingles === null || profile.duprSingles <= 0;
-  const doublesMissing = !profile || profile.duprDoubles === null || profile.duprDoubles <= 0;
-  if (singlesMissing || doublesMissing) {
-    if (settings.allowNoDupr && singlesMissing && doublesMissing) return null;
-    return "DUPR_REQUIRED";
-  }
-  if (settings.duprMax !== null && !hasWildCard && (profile!.duprSingles! > settings.duprMax || profile!.duprDoubles! > settings.duprMax)) return "DUPR_LIMIT_EXCEEDED";
-  return null;
+  return tournamentDuprViolation(settings, profile, hasWildCard);
 }
 
 async function userAlreadyInCategory(env: Env, userId: string, categoryId: string) {
@@ -479,9 +471,9 @@ async function ensureTournamentPlayerProfile(env: Env, tournament: TournamentRow
     `SELECT id FROM tournament_player_profiles WHERE tournament_id=? AND organization_person_id=?`,
   ).bind(tournament.id, personId).first<{ id: string }>();
   if (existing) {
-    if (profile.duprSingles !== null || profile.duprDoubles !== null) {
+    if (hasDuprId(profile) || profile.duprSingles !== null || profile.duprDoubles !== null) {
       await env.HUAU_DB.prepare(`UPDATE tournament_player_profiles SET dupr_singles=COALESCE(?,dupr_singles),dupr_doubles=COALESCE(?,dupr_doubles),updated_at=?,version=version+1 WHERE id=?`)
-        .bind(profile.duprSingles, profile.duprDoubles, now(), existing.id).run();
+        .bind(hasDuprId(profile) ? profile.duprSingles ?? 0 : profile.duprSingles, hasDuprId(profile) ? profile.duprDoubles ?? 0 : profile.duprDoubles, now(), existing.id).run();
     }
     return existing.id;
   }
@@ -1823,7 +1815,7 @@ async function registrationCandidates(registrationId: string, request: Request, 
   const candidates = await env.HUAU_DB.prepare(
     `SELECT tr.id as registrationId,tr.user_id as userId,tr.status,tr.final_amount_minor as finalAmountMinor,u.name,u.email,
             up.birth_date as birthDate,COALESCE(up.sport_gender,'unspecified') as sportGender,
-            up.dupr_singles as duprSingles,up.dupr_doubles as duprDoubles,
+            up.dupr_singles as duprSingles,up.dupr_doubles as duprDoubles,up.dupr_id as duprId,
             EXISTS(SELECT 1 FROM tournament_wild_cards wc WHERE wc.tournament_id=tr.tournament_id AND wc.user_id=tr.user_id) as hasWildCard,
             CASE WHEN up.user_id IS NULL THEN 0 ELSE 1 END as hasProfile,
             (SELECT rmi.status FROM registration_match_invitations rmi
@@ -1847,6 +1839,7 @@ async function registrationCandidates(registrationId: string, request: Request, 
     hasProfile: number;
     duprSingles: number | null;
     duprDoubles: number | null;
+    duprId: string | null;
     hasWildCard: number;
     invitationStatus: string | null;
   }>();
@@ -1928,8 +1921,8 @@ async function registrationCandidates(registrationId: string, request: Request, 
   return json({
     ok: true,
     candidates: [
-      ...filtered.map(({ hasProfile, duprSingles, duprDoubles, hasWildCard, ...candidate }) => {
-        void hasProfile; void duprSingles; void duprDoubles; void hasWildCard;
+      ...filtered.map(({ hasProfile, duprSingles, duprDoubles, duprId, hasWildCard, ...candidate }) => {
+        void hasProfile; void duprSingles; void duprDoubles; void duprId; void hasWildCard;
         return { ...candidate, paymentReady: candidate.finalAmountMinor === 0 || candidate.status === "confirmed" };
       }),
       ...manualCandidates,

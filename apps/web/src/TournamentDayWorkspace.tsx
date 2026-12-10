@@ -1,3 +1,4 @@
+import { DuprExportPanel } from "./DuprExportPanel";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
 import { teamResultParticipantsFromForm } from "./TeamResultParticipants";
@@ -903,6 +904,7 @@ export function TournamentDayWorkspace(props: Props) {
             busy={busy === "public-promotion"}
             {...(!operatorToken ? { onToggleLanding: toggleLandingPromotion } : {})}
           />
+          {!operatorToken && !qaFixtureActive && <DuprExportPanel locale={locale} snapshot={snapshot}/>}
           <IntegralConfigurationPanel
           locale={locale}
           snapshot={snapshot as TournamentDayReformSnapshot}
