@@ -13,6 +13,7 @@ import {
   setLocalTeamFormat,
   startLocalLiveDraw,
 } from "./TournamentDayEngine";
+import { normalizeStandardScoringMode } from "@huau/core";
 import type {
   StandardStandingCriterion,
   TeamFormat,
@@ -62,6 +63,7 @@ const FORMAT_DRAFT_FIELDS = [
   "groupRounds", "qualifiers", "wildcards", "playoffMode", "bronze",
   "crossGroupMethod", "finalDrawMethod", "consolationMode", "medalSchedule",
   "preBestOf", "preTarget", "medalBestOf", "medalTarget",
+  "groupScoringMode", "finalScoringMode",
   "avoidGroupRematches", "preferredRestSlots",
   ...STANDARD_STANDING_CRITERIA.map((criterion) => `standardCriterionOrder:${criterion.id}`),
 ];
@@ -495,6 +497,8 @@ export function EpicFormatStudio({
             .map((criterion) => criterion.id);
 
           saveLocalStandardFormat(next, String(category.id), {
+            groupScoringMode: normalizeStandardScoringMode(data.get("groupScoringMode")),
+            finalScoringMode: normalizeStandardScoringMode(data.get("finalScoringMode")),
             groupRounds: nextRounds,
             qualifiersPerGroup: nextQualifiers,
             wildcardQualifiers: nextWildcards,
@@ -650,6 +654,12 @@ export function EpicFormatStudio({
               <span>{tr(locale, "Partido por 3.º puesto", "Bronze match")}</span>
             </label>
           </div>
+
+          {!isTeam && <div className="epic-format-controls">
+            <label><span>{tr(locale,"Puntuación · fase de grupos","Scoring · group stage")}</span><select name="groupScoringMode" defaultValue={normalizeStandardScoringMode(format?.groupScoringMode) ?? ""}><option value="">{tr(locale,"Sin definir","Not set")}</option><option value="sideout">Sideout</option><option value="rally">Rally</option></select></label>
+            <label><span>{tr(locale,"Puntuación · fase final","Scoring · final phase")}</span><select name="finalScoringMode" defaultValue={normalizeStandardScoringMode(format?.finalScoringMode) ?? ""}><option value="">{tr(locale,"Sin definir","Not set")}</option><option value="sideout">Sideout</option><option value="rally">Rally</option></select></label>
+            <p className="muted">{tr(locale,"La fase final incluye todo el cuadro posterior a grupos. La modalidad se conserva al aplicar el formato y se utiliza en la exportación DUPR; no cambia la validación del marcador.","Final phase includes all post-group rounds. The method is saved with the format and used in DUPR export; it does not change score validation.")}</p>
+          </div>}
 
           {!isTeam ? (
             <details className="epic-advanced">

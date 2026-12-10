@@ -33,7 +33,12 @@ export type MatchRule = {
   pointTarget: number;
 };
 
+export type StandardScoringMode = "sideout" | "rally";
+
 export type StandardCompetitionFormat = {
+  /** Independent of best-of/point target; absent for legacy formats. */
+  groupScoringMode?: StandardScoringMode | null;
+  finalScoringMode?: StandardScoringMode | null;
   groupRounds: 1 | 2;
   qualifiersPerGroup: number;
   wildcardQualifiers: number;

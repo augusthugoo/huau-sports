@@ -18,6 +18,8 @@ import {
   generateTournamentSchedule,
   groupsFromEntryIds,
   normalizeStandardFormat,
+  normalizeStandardScoringMode,
+  standardScoringModeFor,
   scoreTeamEncounter,
   teamInitialRubberReady,
   teamRubberWaves,
@@ -234,6 +236,7 @@ export function syncStandardCompetition(
       matchId: previous?.matchId ?? `local-standard-match:${encounter.id}`,
       bestOf: encounter.bestOf,
       pointTarget: encounter.pointTarget,
+      scoringMode: normalizeStandardScoringMode(previous?.scoringMode) ?? standardScoringModeFor(competition.format, encounter.stage),
       scoreA: encounter.scoreA,
       scoreB: encounter.scoreB,
       resultStatus:

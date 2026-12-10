@@ -1,10 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { standardScoringModeFor } from "@huau/core";
 import type { TournamentDaySnapshot } from "./TournamentDayEngine";
 
 export const DUPR_CSV_HEADERS = ["matchType", "event", "date", "playerA1", "playerA1DuprId", "playerA1ExternalId", "playerA2", "playerA2DuprId", "playerA2ExternalId", "playerB1", "playerB1DuprId", "playerB1ExternalId", "playerB2", "playerB2DuprId", "playerB2ExternalId", "teamAGame1", "teamBGame1", "teamAGame2", "teamBGame2", "teamAGame3", "teamBGame3", "teamAGame4", "teamBGame4", "teamAGame5", "teamBGame5", "clubId", "location", "scoreType"] as const;
 export type DuprPlayer = {id:string; organizationPersonId?:string|null; userId?:string|null; displayName:string; duprId?:string|null};
 export type DuprGame = {scoreA:number;scoreB:number};
-export type DuprCandidate = {key:string;category:string;label:string;matchType:"S"|"D";date:string;scoreType:"SIDEOUT"|"RALLY";a:DuprPlayer[];b:DuprPlayer[];games:DuprGame[]};
+export type DuprScoreType = "SIDEOUT"|"RALLY";
+export type DuprCandidate = {key:string;category:string;categoryId:string;phase:"group"|"final"|"unknown";label:string;matchType:"S"|"D";date:string;scoreType:DuprScoreType|null;a:DuprPlayer[];b:DuprPlayer[];games:DuprGame[]};
 export type DuprOmission = {key:string;label:string;reason:string};
 export type DuprReview = {matches:DuprCandidate[];omitted:DuprOmission[];unfinished:number};
 
@@ -66,8 +68,8 @@ function gamesFor(match:any,team:boolean):DuprGame[]|null {
   if(match.winnerEntryId!=null&&match.winnerEntryId!==(a>b?match.entryAId:match.entryBId))return null;
   return games;
 }
-function scoring(value:unknown):"SIDEOUT"|"RALLY"|null {
-  if(value==null||value===""||value==="sideout"||value==="SIDEOUT")return "SIDEOUT";
+function scoring(value:unknown):DuprScoreType|null {
+  if(value==="sideout"||value==="SIDEOUT")return "SIDEOUT";
   if(value==="rally-win-by-2-cap-21"||value==="RALLY"||value==="rally")return "RALLY";
   return null;
 }
@@ -98,7 +100,9 @@ export function collectDuprMatches(snapshot:TournamentDaySnapshot,players:DuprPl
   const categories=new Map(array(snapshot.workspace.core.categories).map(category=>[String(category.id),category]));
   const entries=new Map(array(snapshot.workspace.standard.entries).map(entry=>[`${entry.categoryId}:${entry.id}`,entry]));
   const competitionMatches=new Map<string,any>();
+  const competitionFormats=new Map<string,unknown>();
   for(const competition of array(snapshot.workspace.standard.competitions)){
+    if(competition.format)competitionFormats.set(String(competition.categoryId),competition.format);
     for(const encounter of array(competition.encounters))competitionMatches.set(`${competition.categoryId}:${encounter.id}`,encounter);
   }
   const timezone=nonempty(snapshot.workspace.core.tournament?.timezone)||"America/Montevideo";
@@ -108,7 +112,8 @@ export function collectDuprMatches(snapshot:TournamentDaySnapshot,players:DuprPl
     if(key&&typeof row.startAt==="number")schedule.set(key,row.startAt);
   }
   const seen=new Set<string>(),duplicate=new Set<string>();
-  const add=(key:string,category:string,label:string,match:any,mode:unknown,aIds:string[],bIds:string[],scoreMode:unknown)=>{
+  const phaseFor=(stage:unknown):DuprCandidate["phase"]=>stage==="group"?"group":["playoff","consolation","bronze","final"].includes(String(stage))?"final":"unknown";
+  const add=(key:string,categoryId:string,category:string,label:string,match:any,mode:unknown,aIds:string[],bIds:string[],scoreMode:unknown,stage:unknown)=>{
     if(key.endsWith(":undefined")||key.endsWith(":null")||key.endsWith(":")){omitted.push({key,label,reason:"MATCH_ID_MISSING"});return;}
     if(seen.has(key)){duplicate.add(key);omitted.push({key,label,reason:"DUPLICATE_MATCH"});return;}
     seen.add(key);
@@ -131,9 +136,9 @@ export function collectDuprMatches(snapshot:TournamentDaySnapshot,players:DuprPl
     const games=gamesFor(match,key.startsWith("t:"));
     if(!games){fail("INVALID_OR_INCOMPLETE_SCORE");return;}
     const scoreType=scoring(scoreMode);
-    if(!scoreType){fail("UNKNOWN_SCORING_MODE");return;}
+    // Unknown or legacy scoring is reviewable, but never silently exported.
     const date=dateFromTimestamp(match.scheduleStart??schedule.get(nonempty(match.matchId)||nonempty(match.id))??schedule.get(nonempty(match.encounterId)),timezone);
-    matches.push({key,category,label,matchType:n===1?"S":"D",date,scoreType,a:resolved.slice(0,n),b:resolved.slice(n),games});
+    matches.push({key,categoryId,category,phase:phaseFor(stage),label,matchType:n===1?"S":"D",date,scoreType,a:resolved.slice(0,n),b:resolved.slice(n),games});
   };
   for(const match of array(snapshot.workspace.standard.matches)){
     const cid=String(match.categoryId),category=categories.get(cid);
@@ -142,7 +147,14 @@ export function collectDuprMatches(snapshot:TournamentDaySnapshot,players:DuprPl
     const entryB=original?.entryB?.id===match.entryBId&&entryIds(original.entryB).length?original.entryB:entries.get(`${cid}:${match.entryBId}`);
     const key=`s:${cid}:${String(match.matchId??match.encounterId)}`;
     const label=`${match.sideA??entryA?.name??"?"} / ${match.sideB??entryB?.name??"?"}`;
-    add(key,String(category?.name??match.categoryName??cid),label,match,category?.entryType,entryIds(entryA),entryIds(entryB),match.scoringMode);
+    const stage=match.stage??original?.stage;
+    let format=competitionFormats.get(cid);
+    if(!format&&typeof category?.configJson==="string"){
+      try{format=JSON.parse(category.configJson);}catch{/* Legacy or damaged config: remain unknown. */}
+    }
+    const recorded=match.scoringMode??original?.scoringMode;
+    const scoreMode=recorded==null||recorded===""?standardScoringModeFor(format,stage):recorded;
+    add(key,cid,String(category?.name??match.categoryName??cid),label,match,category?.entryType,entryIds(entryA),entryIds(entryB),scoreMode,stage);
   }
   for(const category of array(snapshot.team.categories)){
     for(const encounter of array(category.encounters)){
@@ -151,7 +163,7 @@ export function collectDuprMatches(snapshot:TournamentDaySnapshot,players:DuprPl
         const label=`${encounter.sideA??"?"} / ${encounter.sideB??"?"} · ${def?.label??match.rubberKey??""}`;
         // Team Results V2 records actual people. A planned roster/lineup is never used.
         const a=ids(match.participants?.sideAPlayerIds),b=ids(match.participants?.sideBPlayerIds);
-        add(`t:${category.id}:${String(match.id)}`,String(category.name??category.id),label,match,def?.mode??match.mode,a,b,def?.scoringMode??match.scoringMode);
+        add(`t:${category.id}:${String(match.id)}`,String(category.id),String(category.name??category.id),label,match,def?.mode??match.mode,a,b,match.scoringMode??def?.scoringMode,encounter.stage);
       }
     }
   }
@@ -171,6 +183,7 @@ export function buildDuprCsv(matches:DuprCandidate[], options:{event:string;club
     seen.add(match.key);
     const date=options.dates[match.key]??match.date;
     if(!validDuprDate(date))throw new Error("DUPR_EXPORT_DATE_REQUIRED");
+    if(match.scoreType!=="SIDEOUT"&&match.scoreType!=="RALLY")throw new Error("DUPR_EXPORT_SCORING_REQUIRED");
     if(match.scoreType==="RALLY"&&!options.rallyConfirmed)throw new Error("DUPR_EXPORT_RALLY_UNCONFIRMED");
     const n=match.matchType==="S"?1:2;
     if(match.a.length!==n||match.b.length!==n||[...match.a,...match.b].some(player=>!validPlayer(player)))throw new Error("DUPR_EXPORT_INVALID_PLAYER");

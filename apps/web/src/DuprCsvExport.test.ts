@@ -28,11 +28,46 @@ describe("DUPR CSV bulk import",()=>{
     expect(result.matches).toHaveLength(3);
     expect(result.matches.map(match=>match.matchType)).toEqual(["S","D","D"]);
     expect(result.matches[2]?.games).toEqual([{scoreA:11,scoreB:8},{scoreA:9,scoreB:11},{scoreA:11,scoreB:7}]);
-    const csv=buildDuprCsv(result.matches,options);
+    const csv=buildDuprCsv(result.matches.map(match=>({...match,scoreType:"SIDEOUT" as const})),options);
     expect(DUPR_CSV_HEADERS).toHaveLength(28);
     expect(csv.split("\r\n")[0]).toBe(DUPR_CSV_HEADERS.join(","));
     expect(csv).toContain('S,Tuesday Night League,2025-01-15,"Jane, Doe",AB12C3,,,,,Alex Smith,DE45F6');
     expect(csv).toContain(',"Club, Montevideo",SIDEOUT');
+  });
+  it("never guesses a scoring method for legacy matches and blocks export until defined",()=>{
+    const result=collectDuprMatches(fixture(),players);
+    expect(result.matches.map(match=>match.scoreType)).toEqual([null,null,null]);
+    expect(()=>buildDuprCsv(result.matches,options)).toThrow("DUPR_EXPORT_SCORING_REQUIRED");
+    const rally=result.matches.map(match=>({...match,scoreType:"RALLY" as const}));
+    expect(()=>buildDuprCsv(rally,options)).toThrow("DUPR_EXPORT_RALLY_UNCONFIRMED");
+    const csv=buildDuprCsv(rally,{...options,rallyConfirmed:true});
+    expect(csv.trim().split("\r\n").slice(1).every(row=>row.endsWith(",RALLY"))).toBe(true);
+  });
+  it("supports mixed scoring types and preserves explicit recorded methods",()=>{
+    const snapshot=fixture();
+    snapshot.workspace.standard.matches[0].scoringMode="sideout";
+    snapshot.workspace.standard.matches[1].scoringMode="rally";
+    const result=collectDuprMatches(snapshot,players);
+    expect(result.matches.map(match=>match.scoreType)).toEqual(["SIDEOUT","RALLY",null]);
+    const csv=buildDuprCsv([result.matches[0]!,result.matches[1]!],{...options,rallyConfirmed:true});
+    expect(csv.trim().split("\r\n").slice(1).map(row=>row.split(",").at(-1))).toEqual(["SIDEOUT","RALLY"]);
+  });
+  it("inherits group and post-group modes from the saved format without overriding actual match mode",()=>{
+    const snapshot=fixture();
+    const [single,double]=snapshot.workspace.standard.matches;
+    single.stage="group";
+    double.stage="playoff";
+    snapshot.workspace.standard.competitions=[{categoryId:"s",format:{groupScoringMode:"rally",finalScoringMode:"sideout"},encounters:[]}];
+    snapshot.workspace.core.categories[1].configJson=JSON.stringify({groupScoringMode:"rally",finalScoringMode:"sideout"});
+    snapshot.team.categories[0].encounters[0].stage="final";
+    let rows=collectDuprMatches(snapshot,players).matches;
+    expect(rows.map(row=>[row.categoryId,row.phase,row.scoreType])).toEqual([["s","group","RALLY"],["d","final","SIDEOUT"],["team","final",null]]);
+    double.scoringMode="rally";
+    rows=collectDuprMatches(snapshot,players).matches;
+    expect(rows[1]?.scoreType).toBe("RALLY");
+    delete double.scoringMode;
+    double.stage="unknown";
+    expect(collectDuprMatches(snapshot,players).matches[1]?.scoreType).toBeNull();
   });
   it("excludes a marked WO, a pending match and a team result without actual players",()=>{
     const snapshot=fixture();

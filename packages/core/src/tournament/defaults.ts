@@ -1,6 +1,7 @@
 import type {
   StandardCompetitionFormat,
   StandardStandingCriterion,
+  StandardScoringMode,
 } from "./types";
 
 export const DEFAULT_STANDARD_STANDINGS_CRITERIA: StandardStandingCriterion[] = [
@@ -57,12 +58,32 @@ export const DEFAULT_STANDARD_FORMAT: StandardCompetitionFormat = {
   preferredRestSlots: 1,
 };
 
+/** No implicit default: old events must not be labelled sideout by accident. */
+export function normalizeStandardScoringMode(value: unknown): StandardScoringMode | null {
+  if (value === "sideout" || value === "SIDEOUT") return "sideout";
+  if (value === "rally" || value === "RALLY") return "rally";
+  return null;
+}
+
+/** Final phase includes every post-group match, not only the medal round. */
+export function standardScoringModeFor(format: unknown, stage: unknown): StandardScoringMode | null {
+  if (!format || typeof format !== "object") return null;
+  const config = format as Record<string, unknown>;
+  if (stage === "group") return normalizeStandardScoringMode(config.groupScoringMode);
+  if (stage === "playoff" || stage === "consolation" || stage === "bronze" || stage === "final") {
+    return normalizeStandardScoringMode(config.finalScoringMode);
+  }
+  return null;
+}
+
 export function normalizeStandardFormat(
   input: Partial<StandardCompetitionFormat> = {},
 ): StandardCompetitionFormat {
   return {
     ...DEFAULT_STANDARD_FORMAT,
     ...input,
+    ...(input.groupScoringMode !== undefined ? { groupScoringMode: normalizeStandardScoringMode(input.groupScoringMode) } : {}),
+    ...(input.finalScoringMode !== undefined ? { finalScoringMode: normalizeStandardScoringMode(input.finalScoringMode) } : {}),
     groupRounds: input.groupRounds === 2 ? 2 : 1,
     qualifiersPerGroup: Math.max(1, Math.trunc(input.qualifiersPerGroup ?? 2)),
     wildcardQualifiers: Math.max(0, Math.trunc(input.wildcardQualifiers ?? 0)),

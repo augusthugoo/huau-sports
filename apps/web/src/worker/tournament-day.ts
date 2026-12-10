@@ -1,6 +1,8 @@
 import { actualTeamPlayerIds } from "../TeamResultParticipants";
 import {
   normalizeStandardFormat,
+  normalizeStandardScoringMode,
+  standardScoringModeFor,
   parseTeamFormat,
   validateTeamRoster,
   type TeamRosterMember,
@@ -1301,7 +1303,7 @@ async function syncFinalizedSnapshot(
           competitionGender,
           numberValue(encounter.bestOf, 1) === 3 ? 3 : 1,
           Math.max(1, Math.trunc(numberValue(encounter.pointTarget, 15))),
-          null,
+          normalizeStandardScoringMode(matchSnapshot.scoringMode) ?? standardScoringModeFor(competition.format, encounter.stage),
           status === "finished" ? "finished" : status === "in_progress" ? "in_progress" : status === "skipped" ? "skipped" : "ready",
           nullableString(record(encounter.entryA).name),
           nullableString(record(encounter.entryB).name),

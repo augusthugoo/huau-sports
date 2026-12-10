@@ -15,6 +15,8 @@ import {
   importLegacyTournamentState,
   generateTournamentSchedule,
   normalizeStandardFormat,
+  normalizeStandardScoringMode,
+  standardScoringModeFor,
   parseTeamFormat,
   tournamentSetupChecklist,
   withEncounterResult,
@@ -543,7 +545,7 @@ async function persistCompetitionStructure(
   });
   competition.encounters.forEach((encounter) => {
     statements.push(env.HUAU_DB.prepare(`INSERT INTO competition_encounters (id,competition_id,stage,group_id,round_label,round_number,leg_number,entry_a_id,entry_b_id,source_encounter_a_id,source_encounter_b_id,source_loser_a_id,source_loser_b_id,status,winner_entry_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',NULL,?,?,1)`).bind(encounter.id,competition.id,encounter.stage,encounter.groupId,encounter.roundLabel,encounter.roundNumber,encounter.legNumber,encounter.entryA?.id??null,encounter.entryB?.id??null,encounter.sourceEncounterAId,encounter.sourceEncounterBId,encounter.sourceLoserAId,encounter.sourceLoserBId,stamp,stamp));
-    statements.push(env.HUAU_DB.prepare(`INSERT INTO matches (id,encounter_id,rubber_key,rubber_order,mode,competition_gender,best_of,point_target,scoring_mode,status,side_a_label,side_b_label,winner_side,manual_override,created_at,updated_at,version) VALUES (?,?,NULL,1,?, ?,?,?,NULL,'pending',?,?,NULL,0,?,?,1)`).bind(uuid(),encounter.id,accessResult.category.entryType==="individual"?"singles":"doubles",accessResult.category.competitionGender,encounter.bestOf,encounter.pointTarget,encounter.entryA?.name??null,encounter.entryB?.name??null,stamp,stamp));
+    statements.push(env.HUAU_DB.prepare(`INSERT INTO matches (id,encounter_id,rubber_key,rubber_order,mode,competition_gender,best_of,point_target,scoring_mode,status,side_a_label,side_b_label,winner_side,manual_override,created_at,updated_at,version) VALUES (?,?,NULL,1,?, ?,?,?,?,'pending',?,?,NULL,0,?,?,1)`).bind(uuid(),encounter.id,accessResult.category.entryType==="individual"?"singles":"doubles",accessResult.category.competitionGender,encounter.bestOf,encounter.pointTarget,standardScoringModeFor(competition.format,encounter.stage),encounter.entryA?.name??null,encounter.entryB?.name??null,stamp,stamp));
   });
   statements.push(env.HUAU_DB.prepare(`UPDATE tournament_categories SET format_version_id=?,scheduled_date=?,structure_locked=1,updated_at=?,version=version+1 WHERE id=?`).bind(formatId,scheduledDate,stamp,categoryId));
   await runBatches(env.HUAU_DB, statements);
@@ -852,6 +854,8 @@ async function savedCategoryConfig(env: Env, category: CategoryRow): Promise<Rec
 
 function formatForConfig(config: Record<string, unknown>, fallbackRest = 1): StandardCompetitionFormat {
   return normalizeStandardFormat({
+    groupScoringMode: normalizeStandardScoringMode(config.groupScoringMode),
+    finalScoringMode: normalizeStandardScoringMode(config.finalScoringMode),
     groupRounds: Number(config.groupRounds) === 2 ? 2 : 1,
     qualifiersPerGroup: Math.max(1, Number(config.qualifiersPerGroup ?? 2)),
     wildcardQualifiers: Math.max(0, Number(config.wildcardQualifiers ?? 0)),
@@ -939,9 +943,9 @@ async function createFinalPhaseForCategory(
       encounter.sourceLoserAId, encounter.sourceLoserBId, encounter.status, encounter.winnerEntryId, stamp, stamp));
     statements.push(env.HUAU_DB.prepare(
       `INSERT INTO matches (id,encounter_id,rubber_key,rubber_order,mode,competition_gender,best_of,point_target,scoring_mode,status,side_a_label,side_b_label,winner_side,manual_override,created_at,updated_at,version)
-       VALUES (?,?,NULL,1,?,?,?,?,NULL,?,?,?,NULL,0,?,?,1)`,
+       VALUES (?,?,NULL,1,?,?,?,?,?,?,?,?,NULL,0,?,?,1)`,
     ).bind(matchId, encounter.id, accessResult.category.entryType === "individual" ? "singles" : "doubles", accessResult.category.competitionGender,
-      encounter.bestOf, encounter.pointTarget, encounter.status === "bye" ? "finished" : "pending", encounter.entryA?.name ?? null, encounter.entryB?.name ?? null, stamp, stamp));
+      encounter.bestOf, encounter.pointTarget, standardScoringModeFor(generated.format, encounter.stage), encounter.status === "bye" ? "finished" : "pending", encounter.entryA?.name ?? null, encounter.entryB?.name ?? null, stamp, stamp));
   }
   statements.push(
     env.HUAU_DB.prepare(`UPDATE competitions SET status='final_phase',structure_revision=structure_revision+1,updated_at=? WHERE id=?`).bind(stamp, competition.id),
@@ -2168,7 +2172,7 @@ async function tournamentWorkspaceStandard(env: Env, tournament: TournamentRow) 
               ce.entry_a_id as entryAId,ea.display_name as sideA,ce.entry_b_id as entryBId,eb.display_name as sideB,
               ce.source_encounter_a_id as sourceA,ce.source_encounter_b_id as sourceB,
               ce.source_loser_a_id as sourceLoserA,ce.source_loser_b_id as sourceLoserB,
-              ce.status,ce.winner_entry_id as winnerEntryId,m.id as matchId,m.best_of as bestOf,m.point_target as pointTarget,
+              ce.status,ce.winner_entry_id as winnerEntryId,m.id as matchId,m.best_of as bestOf,m.point_target as pointTarget,m.scoring_mode as scoringMode,
               mr.score_a as scoreA,mr.score_b as scoreB,mr.result_status as resultStatus,
               si.start_at as scheduleStart,si.end_at as scheduleEnd,si.court_label as courtLabel
          FROM competition_encounters ce JOIN competitions c ON c.id=ce.competition_id JOIN tournament_categories tc ON tc.id=c.category_id
@@ -2200,7 +2204,7 @@ async function tournamentWorkspaceStandard(env: Env, tournament: TournamentRow) 
     encounterId:string;competitionId:string;categoryId:string;categoryName:string;stage:string;groupId:string|null;groupName:string|null;
     roundLabel:string|null;roundNumber:number|null;legNumber:number;entryAId:string|null;sideA:string|null;entryBId:string|null;sideB:string|null;
     sourceA:string|null;sourceB:string|null;sourceLoserA:string|null;sourceLoserB:string|null;status:string;winnerEntryId:string|null;
-    matchId:string|null;bestOf:number|null;pointTarget:number|null;scoreA:number|null;scoreB:number|null;resultStatus:string|null;
+    matchId:string|null;bestOf:number|null;pointTarget:number|null;scoringMode:string|null;scoreA:number|null;scoreB:number|null;resultStatus:string|null;
     scheduleStart:number|null;scheduleEnd:number|null;courtLabel:string|null;
     sets?:Array<{setNumber:number;scoreA:number;scoreB:number;winnerSide:string}>;
   };
@@ -2867,7 +2871,7 @@ async function tournamentDetail(env: Env, tournamentId: string) {
       `SELECT ce.id as encounterId,ce.competition_id as competitionId,c.category_id as categoryId,tc.name as categoryName,
               ce.stage,ce.group_id as groupId,g.name as groupName,ce.round_label as roundLabel,ce.round_number as roundNumber,ce.leg_number as legNumber,
               ce.entry_a_id as entryAId,ea.display_name as sideA,ce.entry_b_id as entryBId,eb.display_name as sideB,
-              ce.status,ce.winner_entry_id as winnerEntryId,m.id as matchId,m.best_of as bestOf,m.point_target as pointTarget,
+              ce.status,ce.winner_entry_id as winnerEntryId,m.id as matchId,m.best_of as bestOf,m.point_target as pointTarget,m.scoring_mode as scoringMode,
               mr.score_a as scoreA,mr.score_b as scoreB,mr.result_status as resultStatus,
               si.start_at as scheduleStart,si.end_at as scheduleEnd,si.court_label as courtLabel
          FROM competition_encounters ce JOIN competitions c ON c.id=ce.competition_id JOIN tournament_categories tc ON tc.id=c.category_id
@@ -3925,7 +3929,7 @@ export async function handleTournamentAdminApi(
       env.HUAU_DB.prepare(`INSERT INTO competitions (id,category_id,format_version_id,status,structure_revision,created_at,updated_at) VALUES (?,?,?,'groups_generated',1,?,?)`).bind(competition.id,categoryId,formatId,stamp,stamp),
     ];
     groups.forEach((group,groupIndex)=>{statements.push(env.HUAU_DB.prepare(`INSERT INTO competition_groups (id,competition_id,name,sort_order) VALUES (?,?,?,?)`).bind(group.id,competition.id,group.name,groupIndex));group.entries.forEach((entry,entryIndex)=>statements.push(env.HUAU_DB.prepare(`INSERT INTO competition_group_entries (group_id,entry_id,seed,sort_order) VALUES (?,?,?,?)`).bind(group.id,entry.id,entryIndex+1,entryIndex)));});
-    competition.encounters.forEach((encounter)=>{statements.push(env.HUAU_DB.prepare(`INSERT INTO competition_encounters (id,competition_id,stage,group_id,round_label,round_number,leg_number,entry_a_id,entry_b_id,source_encounter_a_id,source_encounter_b_id,source_loser_a_id,source_loser_b_id,status,winner_entry_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',NULL,?,?,1)`).bind(encounter.id,competition.id,encounter.stage,encounter.groupId,encounter.roundLabel,encounter.roundNumber,encounter.legNumber,encounter.entryA?.id??null,encounter.entryB?.id??null,encounter.sourceEncounterAId,encounter.sourceEncounterBId,encounter.sourceLoserAId,encounter.sourceLoserBId,stamp,stamp));statements.push(env.HUAU_DB.prepare(`INSERT INTO matches (id,encounter_id,rubber_key,rubber_order,mode,competition_gender,best_of,point_target,scoring_mode,status,side_a_label,side_b_label,winner_side,manual_override,created_at,updated_at,version) VALUES (?,?,NULL,1,?, ?,?,?,NULL,'pending',?,?,NULL,0,?,?,1)`).bind(uuid(),encounter.id,accessResult.category.entryType==="individual"?"singles":"doubles",accessResult.category.competitionGender,encounter.bestOf,encounter.pointTarget,encounter.entryA?.name??null,encounter.entryB?.name??null,stamp,stamp));});
+    competition.encounters.forEach((encounter)=>{statements.push(env.HUAU_DB.prepare(`INSERT INTO competition_encounters (id,competition_id,stage,group_id,round_label,round_number,leg_number,entry_a_id,entry_b_id,source_encounter_a_id,source_encounter_b_id,source_loser_a_id,source_loser_b_id,status,winner_entry_id,created_at,updated_at,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',NULL,?,?,1)`).bind(encounter.id,competition.id,encounter.stage,encounter.groupId,encounter.roundLabel,encounter.roundNumber,encounter.legNumber,encounter.entryA?.id??null,encounter.entryB?.id??null,encounter.sourceEncounterAId,encounter.sourceEncounterBId,encounter.sourceLoserAId,encounter.sourceLoserBId,stamp,stamp));statements.push(env.HUAU_DB.prepare(`INSERT INTO matches (id,encounter_id,rubber_key,rubber_order,mode,competition_gender,best_of,point_target,scoring_mode,status,side_a_label,side_b_label,winner_side,manual_override,created_at,updated_at,version) VALUES (?,?,NULL,1,?, ?,?,?,?,'pending',?,?,NULL,0,?,?,1)`).bind(uuid(),encounter.id,accessResult.category.entryType==="individual"?"singles":"doubles",accessResult.category.competitionGender,encounter.bestOf,encounter.pointTarget,standardScoringModeFor(competition.format,encounter.stage),encounter.entryA?.name??null,encounter.entryB?.name??null,stamp,stamp));});
     statements.push(env.HUAU_DB.prepare(`UPDATE tournament_categories SET format_version_id=?,scheduled_date=?,structure_locked=1,updated_at=?,version=version+1 WHERE id=?`).bind(formatId,scheduledDate,stamp,categoryId));
     await runBatches(env.HUAU_DB,statements);
     await regenerateTournamentSchedule(env, accessResult.tournament, accessResult.user.id, body.dailyStart || "09:00");
