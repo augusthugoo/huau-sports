@@ -771,7 +771,7 @@ async function createOrUpdateOrganizationPerson(
   const stamp = unixNow();
   if (personId) {
     await env.HUAU_DB.prepare(
-      `UPDATE organization_people SET first_name=?,last_name=?,phone=?,sport_gender=?,updated_at=? WHERE id=?`,
+      `UPDATE organization_people SET first_name=?,last_name=?,phone=CASE WHEN user_id IS NULL THEN ? ELSE phone END,sport_gender=?,updated_at=? WHERE id=?`,
     ).bind(parts.firstName, parts.lastName, contact || null, sportGender === "unspecified" ? null : sportGender, stamp, personId).run();
     return personId;
   }
@@ -3690,6 +3690,15 @@ export async function handleTournamentAdminApi(
     }
     const body = await readJson<{displayName?:string;club?:string;contact?:string;sportGender?:string;duprSingles?:number;duprDoubles?:number;paymentStatus?:string;playerStatus?:string;notes?:string;assignments?:PlayerAssignmentInput[];confirmImpact?:boolean}>(request);
     const nextAssignments = body.assignments ?? previousAssignments.map((row)=>({categoryId:row.categoryId,partnerProfileId:row.partnerProfileId}));
+    if (current.userId && body.assignments) {
+      const previousCategoryIds = new Set(previousAssignments.map(row=>row.categoryId));
+      const added = nextAssignments.filter(row=>!previousCategoryIds.has(row.categoryId));
+      if (added.length) {
+        const registrations = await env.HUAU_DB.prepare(`SELECT category_id as categoryId FROM tournament_registrations WHERE tournament_id=? AND user_id=? AND status NOT IN ('cancelled','rejected')`).bind(current.tournamentId,current.userId).all<{categoryId:string}>();
+        const registered = new Set(registrations.results.map(row=>row.categoryId));
+        if (added.some(row=>!registered.has(row.categoryId))) return json({ok:false,code:"ADMIN_REGISTRATION_REQUIRED",message:"Agregá la categoría desde Inscripciones, no desde Guardar ficha."},{status:409});
+      }
+    }
     const groupedManual = await env.HUAU_DB.prepare(`SELECT 1 FROM entry_members em JOIN tournament_entries e ON e.id=em.entry_id JOIN organization_people op ON op.id=em.organization_person_id WHERE em.organization_person_id=? AND op.user_id IS NULL AND e.entry_type IN ('pair','team') AND e.status NOT IN ('withdrawn','rejected') AND em.status IN ('accepted','manual') LIMIT 1`).bind(current.organizationPersonId).first();
     if (groupedManual && !sameStringSet(previousAssignments.map(row=>row.categoryId),nextAssignments.map(row=>row.categoryId))) return json({ok:false,code:"MANUAL_GROUP_EDIT_LOCKED",message:"No cambies categorías de una persona ya incorporada a pareja/equipo sin desvincularla."},{status:409});
     const nextSportGender = normalizedSportGender(body.sportGender ?? current.sportGender);
