@@ -1,4 +1,5 @@
 import { isValidCategoryDuprMax, categoryDuprMode } from "../CategoryDuprPolicy";
+import { blocksLegacyPair, LEGACY_PAIR_UNREFERENCED_SQL } from "../PairEntryIntegrity";
 import {
   advanceLiveDraw,
   balancedGroupSizes,
@@ -437,6 +438,20 @@ async function syncDerivedEntriesForCategory(env: Env, categoryId: string, userI
     ).bind(categoryId).all<{ personId: string }>()
     : { results: [] as Array<{ personId: string }> };
   const onlinePersonIds = new Set(onlinePeople.results.map((row) => row.personId));
+  // Non-legacy entries are authoritative, including registration_match,
+  // admin_online_pair and assisted_pair. Load once per category, never per player.
+  const canonicalPairMembers = category.entryType === "pair"
+    ? await env.HUAU_DB.prepare(
+      `SELECT DISTINCT em.organization_person_id as personId
+         FROM tournament_entries e
+         JOIN entry_members em ON em.entry_id=e.id AND em.status IN ('accepted','manual')
+        WHERE e.category_id=? AND e.entry_type='pair'
+          AND e.source_kind<>'legacy_pair'
+          AND e.status NOT IN ('withdrawn','rejected')`,
+    ).bind(categoryId).all<{ personId: string }>()
+    : { results: [] as Array<{ personId: string }> };
+  const canonicalPairPeople = new Set(canonicalPairMembers.results.map((row) => row.personId));
+  const protectedLegacyKeys = new Set<string>();
   const rows = await env.HUAU_DB.prepare(
     `SELECT pc.player_profile_id as playerId,pc.partner_profile_id as partnerId,
             p.display_name as name,p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,p.player_status as playerStatus,
@@ -459,6 +474,12 @@ async function syncDerivedEntriesForCategory(env: Env, categoryId: string, userI
       if (!partner || partner.playerStatus !== "confirmed" || !partner.personId || partner.partnerId !== row.playerId) continue;
       const ids = [row.playerId, partner.playerId].sort();
       const key = ids.join(":");
+      if (blocksLegacyPair([row.personId, partner.personId], canonicalPairPeople)) {
+        // Never recreate a canonical pair or create a conflicting second pair.
+        // Existing conflicts are left intact for the guarded repair, not silently deleted.
+        protectedLegacyKeys.add(key);
+        continue;
+      }
       if (desired.has(key)) continue;
       const ordered = row.sortOrder <= partner.sortOrder ? [row, partner] : [partner, row];
       desired.set(key, {
@@ -478,7 +499,13 @@ async function syncDerivedEntriesForCategory(env: Env, categoryId: string, userI
   const stamp = unixNow();
   const statements: D1PreparedStatement[] = [];
   for (const row of existing.results) {
-    if (!desired.has(row.sourceKey)) statements.push(env.HUAU_DB.prepare(`DELETE FROM tournament_entries WHERE id=?`).bind(row.id));
+    if (desired.has(row.sourceKey) || protectedLegacyKeys.has(row.sourceKey)) continue;
+    if (row.sourceKind === "legacy_pair") {
+      statements.push(env.HUAU_DB.prepare(`DELETE FROM tournament_entries WHERE id=? AND source_kind='legacy_pair' AND
+        ${LEGACY_PAIR_UNREFERENCED_SQL}`).bind(row.id));
+    } else {
+      statements.push(env.HUAU_DB.prepare(`DELETE FROM tournament_entries WHERE id=?`).bind(row.id));
+    }
   }
   for (const item of desired.values()) {
     const current = existingMap.get(item.sourceKey);

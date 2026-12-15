@@ -1,4 +1,5 @@
 import { categoryDuprViolation, hasDuprId, tournamentDuprViolation } from "../CategoryDuprPolicy";
+import { redundantLegacyPairIds } from "../PairEntryIntegrity";
 import {
   capacityDecision,
   categoryLimitReached,
@@ -1071,7 +1072,7 @@ async function buildPublicParticipantsSnapshot(
   const [entryRows, freeRows] = await Promise.all([
     env.HUAU_DB.prepare(
       `SELECT tc.id as categoryId,tc.name as categoryName,tc.entry_type as entryType,
-              e.id as entryId,e.display_name as entryName,e.status as entryStatus,
+              e.id as entryId,e.display_name as entryName,e.status as entryStatus,e.source_kind as sourceKind,
               em.organization_person_id as personId,
               op.user_id as memberUserId,
               TRIM(COALESCE(op.first_name,'')||' '||COALESCE(op.last_name,'')) as memberName
@@ -1092,6 +1093,7 @@ async function buildPublicParticipantsSnapshot(
       entryId: string | null;
       entryName: string | null;
       entryStatus: string | null;
+      sourceKind: string | null;
       personId: string | null;
       memberUserId: string | null;
       memberName: string | null;
@@ -1136,6 +1138,7 @@ async function buildPublicParticipantsSnapshot(
   ).bind(tournamentId).all<{ categoryId:string; categoryName:string; entryType:"individual"|"pair"|"team"; name:string; personId:string }>();
 
   type InternalEntry = PublicParticipantEntry & {
+    sourceKind?: string | undefined;
     identityKeys: Set<string>;
   };
 
@@ -1185,6 +1188,7 @@ async function buildPublicParticipantsSnapshot(
         members: [],
         seeking: null,
         waitlisted: row.entryStatus === "waitlisted",
+        sourceKind: row.sourceKind ?? undefined,
         identityKeys: new Set<string>(),
       };
       category.entriesByKey.set(row.entryId, entry);
@@ -1207,6 +1211,22 @@ async function buildPublicParticipantsSnapshot(
 
     category.participantIdentities.add(identity);
     globalPlayers.add(identity);
+  }
+
+  // Suppress exact legacy/canonical duplicates without changing identity totals.
+  // This is a read-model safeguard, not a substitute for repairing stored entries.
+  for (const category of categories.values()) {
+    if (category.entryType !== "pair") continue;
+    const duplicates = redundantLegacyPairIds([...category.entriesByKey].map(([id, entry]) => ({
+      id, sourceKind: entry.sourceKind, identities: entry.identityKeys,
+    })));
+    for (const id of duplicates) {
+      const entry = category.entriesByKey.get(id);
+      if (!entry) continue;
+      if (entry.waitlisted) category.waitlistCount -= 1;
+      else category.occupiedEntries -= 1;
+      category.entriesByKey.delete(id);
+    }
   }
 
   for (const row of freeRows.results) {
@@ -1297,6 +1317,7 @@ async function publicParticipantsSnapshotForTournament(
       const snapshot = JSON.parse(await cached.text()) as PublicParticipantsSnapshot;
       if (
         snapshot.version === 1 &&
+        cached.customMetadata?.pairIntegrity === "v1" &&
         snapshot.tournamentId === tournamentId &&
         Number(snapshot.validUntil) > now()
       ) {
@@ -1318,6 +1339,7 @@ async function publicParticipantsSnapshotForTournament(
     },
     customMetadata: {
       kind: "public-tournament-participants",
+      pairIntegrity: "v1",
       tournamentId,
       generatedAt: String(snapshot.generatedAt),
       validUntil: String(snapshot.validUntil),
