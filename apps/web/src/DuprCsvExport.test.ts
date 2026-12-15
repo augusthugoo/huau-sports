@@ -23,6 +23,13 @@ function fixture():TournamentDaySnapshot{
     ]}]}]}};
 }
 describe("DUPR CSV bulk import",()=>{
+  it("exports a tournament-scoped DUPR ID for a manual participant without a HUAU account",()=>{
+    const manual=players.map((p,i)=>i===1?{...p,userId:null,duprId:"MANUAL123"}:p);
+    const matches=collectDuprMatches(fixture(),manual).matches;
+    expect(matches).toHaveLength(3);
+    const csv=buildDuprCsv(matches.map(match=>({...match,scoreType:"SIDEOUT" as const})),options);
+    expect(csv).toContain("Alex Smith,MANUAL123");
+  });
   it("exports singles, doubles and each completed team rubber with actual players",()=>{
     const result=collectDuprMatches(fixture(),players);
     expect(result.matches).toHaveLength(3);

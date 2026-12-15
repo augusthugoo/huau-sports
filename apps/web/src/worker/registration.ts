@@ -1,6 +1,7 @@
 import { categoryDuprViolation, hasDuprId, tournamentDuprViolation } from "../CategoryDuprPolicy";
 import { redundantLegacyPairIds } from "../PairEntryIntegrity";
 import { administrativeDuprOverrideAllowed, UNSAFE_MANUAL_ORDER_SQL, LEGACY_SINGLE_SAFE_SQL } from "../AdminRegistrationSafety";
+import { normalizeAdminDuprId, MANUAL_DUPR_CONFLICT_SQL } from "../AdminProfileSafety";
 import {
   capacityDecision,
   categoryLimitReached,
@@ -24,6 +25,7 @@ type AccessHelpers = {
   requireUser: (request: Request, env: Env) => Promise<CurrentUser | null>;
   isOrgAdmin: (userId: string, organizationId: string, env: Env, request?: Request) => Promise<boolean>;
   refreshOrganizerCourtesyOrder?: (env: Env, tournamentId: string, userId: string) => Promise<void>;
+  isPlatformAdmin?: (userId:string,email:string,env:Env)=>Promise<boolean>;
 };
 
 type TournamentRow = {
@@ -2721,6 +2723,133 @@ async function adminRegisterLinkedPlayer(tournamentId: string, request: Request,
   return json({ok:true,registrationId,entryId,finalAmountMinor:amount,currency,paymentSyncPending:!synced}, {status:201});
 }
 
+/** Platform support correction, scoped to a participant of this tournament. */
+async function adminCorrectDuprId(tournamentId: string, request: Request, env: Env, access: AccessHelpers): Promise<Response> {
+  const allowed = await adminAccess(tournamentId, request, env, access);
+  if ("response" in allowed) return allowed.response;
+  const { user: actor, tournament } = allowed;
+  const fail = (code: string, status = 409) => json({ok:false,code},{status});
+  const body = await readJson<{profileId?:string;duprId?:unknown;expectedDuprId?:unknown}>(request).catch(()=>null);
+  if (!body || typeof body.profileId!=="string" || !(body.expectedDuprId===null || typeof body.expectedDuprId==="string")) return fail("INVALID_BODY",400);
+  const normalized = normalizeAdminDuprId(body.duprId);
+  if (!normalized.ok) return fail("INVALID_DUPR_ID",400);
+  const next = normalized.value;
+  const identity = await env.HUAU_DB.prepare(`SELECT op.user_id as userId,p.dupr_id as duprId FROM tournament_player_profiles p
+    JOIN organization_people op ON op.id=p.organization_person_id WHERE p.id=? AND p.tournament_id=? AND op.organization_id=?`)
+    .bind(body.profileId,tournamentId,tournament.organizerOrganizationId).first<{userId:string|null;duprId:string|null}>();
+  if (!identity) return fail("PLAYER_NOT_FOUND",404);
+  if (identity.userId===null) {
+    if (identity.duprId!==body.expectedDuprId) return fail("DUPR_ID_CHANGED_REFRESH");
+    if (identity.duprId===next) return json({ok:true,duprId:next});
+    const eventId=uuid(),stamp=now();
+    // The audit INSERT gates the update; D1 executes the batch atomically.
+    const result=await env.HUAU_DB.batch([
+      env.HUAU_DB.prepare(`INSERT INTO critical_audit_events (id,organization_id,tournament_id,actor_user_id,actor_type,action,entity_type,entity_id,summary,metadata_json,created_at)
+        SELECT ?,?,?,?,'user','admin_manual_dupr_id_corrected','tournament_player_profile',?,'Manual player DUPR ID corrected',?,?
+        WHERE EXISTS (SELECT 1 FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id
+          WHERE p.id=? AND p.tournament_id=? AND op.organization_id=? AND op.user_id IS NULL AND p.dupr_id IS ?)
+        AND (? IS NULL OR NOT EXISTS (${MANUAL_DUPR_CONFLICT_SQL}))`)
+        .bind(eventId,tournament.organizerOrganizationId,tournamentId,actor.id,body.profileId,JSON.stringify({previous:identity.duprId,next}),stamp,body.profileId,tournamentId,tournament.organizerOrganizationId,identity.duprId,next,tournamentId,body.profileId,next,tournamentId,next),
+      env.HUAU_DB.prepare(`UPDATE tournament_player_profiles SET dupr_id=?,updated_at=?,version=version+1 WHERE id=? AND dupr_id IS ? AND EXISTS (SELECT 1 FROM critical_audit_events WHERE id=?)`)
+        .bind(next,stamp,body.profileId,identity.duprId,eventId),
+    ]);
+    if (Number(result[0]?.meta?.changes??0)!==1) return fail("DUPR_ID_IN_USE_OR_CHANGED");
+    return json({ok:true,duprId:next});
+  }
+  if (!access.isPlatformAdmin || !(await access.isPlatformAdmin(actor.id,actor.email,env))) return fail("PLATFORM_ADMIN_REQUIRED",403);
+  const player = await env.HUAU_DB.prepare(`SELECT up.user_id as userId,up.dupr_id as duprId FROM tournament_player_profiles p
+    JOIN organization_people op ON op.id=p.organization_person_id JOIN user_profiles up ON up.user_id=op.user_id
+    WHERE p.id=? AND p.tournament_id=? AND op.organization_id=?`).bind(body.profileId,tournamentId,tournament.organizerOrganizationId).first<{userId:string;duprId:string|null}>();
+  if (!player) return fail("LINKED_ACCOUNT_PROFILE_REQUIRED",404);
+  if (player.duprId!==body.expectedDuprId) return fail("DUPR_ID_CHANGED_REFRESH");
+  if (player.duprId===next) return json({ok:true,duprId:next});
+  const eventId=uuid(), stamp=now();
+  const results=await env.HUAU_DB.batch([
+    env.HUAU_DB.prepare(`INSERT INTO critical_audit_events (id,organization_id,tournament_id,actor_user_id,actor_type,action,entity_type,entity_id,summary,metadata_json,created_at)
+      SELECT ?,?,?,?,'platform_admin','admin_dupr_id_corrected','user_profile',?,'DUPR ID corrected by platform administrator',?,?
+      WHERE EXISTS (SELECT 1 FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id JOIN user_profiles up ON up.user_id=op.user_id
+        WHERE p.id=? AND p.tournament_id=? AND op.organization_id=? AND up.user_id=? AND up.dupr_id IS ?)
+      AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM user_profiles up WHERE up.user_id<>? AND UPPER(TRIM(up.dupr_id))=UPPER(?)))
+      AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM tournament_player_profiles m JOIN organization_people mop ON mop.id=m.organization_person_id
+        WHERE mop.user_id IS NULL AND UPPER(TRIM(m.dupr_id))=UPPER(?) AND (EXISTS (SELECT 1 FROM tournament_player_profiles linked JOIN organization_people lop ON lop.id=linked.organization_person_id WHERE linked.tournament_id=m.tournament_id AND lop.user_id=?) OR EXISTS (SELECT 1 FROM tournament_registrations tr WHERE tr.tournament_id=m.tournament_id AND tr.user_id=? AND tr.status NOT IN ('cancelled','rejected')))))`)
+      .bind(eventId,tournament.organizerOrganizationId,tournamentId,actor.id,player.userId,JSON.stringify({profileId:body.profileId,previous:player.duprId,next}),stamp,body.profileId,tournamentId,tournament.organizerOrganizationId,player.userId,player.duprId,next,player.userId,next,next,next,player.userId,player.userId),
+    env.HUAU_DB.prepare(`UPDATE user_profiles SET dupr_id=?,updated_at=? WHERE user_id=? AND dupr_id IS ? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(next,stamp,player.userId,player.duprId,eventId),
+  ]);
+  if (Number(results[0]?.meta?.changes??0)!==1) return fail("DUPR_ID_IN_USE_OR_CHANGED");
+  // This is account identity, not a competitive structure mutation. Do not run payment sync or regenerate entries.
+  return json({ok:true,duprId:next});
+}
+
+/** Cancel one ungrouped manual category, retaining the person and audit history.
+ * Deliberately refuse any payment history or ambiguous base-package repricing. */
+async function adminCancelManualCategory(tournamentId: string, request: Request, env: Env, access: AccessHelpers): Promise<Response> {
+  const allowed=await adminAccess(tournamentId,request,env,access);
+  if ("response" in allowed) return allowed.response;
+  const {user:actor,tournament}=allowed;
+  const fail=(code:string,status=409)=>json({ok:false,code},{status});
+  const body=await readJson<{profileId?:string;categoryId?:string}>(request).catch(()=>null);
+  if (!body || typeof body.profileId!=="string" || typeof body.categoryId!=="string") return fail("INVALID_BODY",400);
+  const {profileId,categoryId}=body;
+  const player=await env.HUAU_DB.prepare(`SELECT p.display_name as name,p.organization_person_id as personId,c.name as categoryName,c.entry_type as entryType,c.currency
+    FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id JOIN tournament_player_categories pc ON pc.player_profile_id=p.id
+    JOIN tournament_categories c ON c.id=pc.category_id WHERE p.id=? AND p.tournament_id=? AND c.id=? AND c.tournament_id=? AND op.organization_id=? AND op.user_id IS NULL AND p.player_status='confirmed'`)
+    .bind(profileId,tournamentId,categoryId,tournamentId,tournament.organizerOrganizationId).first<{name:string;personId:string;categoryName:string;entryType:string;currency:string|null}>();
+  if (!player) return fail("MANUAL_REGISTRATION_NOT_FOUND",404);
+  if (player.entryType==="team") return fail("MANUAL_GROUP_REMOVE_FIRST");
+  const [entries,orders]=await Promise.all([
+    env.HUAU_DB.prepare(`SELECT DISTINCT e.id,CASE WHEN ${LEGACY_SINGLE_SAFE_SQL} THEN 1 ELSE 0 END as safe FROM tournament_entries e JOIN entry_members m ON m.entry_id=e.id
+      WHERE e.category_id=? AND m.organization_person_id=? AND e.status NOT IN ('withdrawn','rejected') AND m.status IN ('accepted','manual')`).bind(categoryId,player.personId).all<{id:string;safe:number}>(),
+    env.HUAU_DB.prepare(`SELECT DISTINCT po.id,CASE WHEN po.payer_profile_id IS NOT ? OR ${UNSAFE_MANUAL_ORDER_SQL} THEN 1 ELSE 0 END as unsafe FROM payment_order_items i JOIN payment_orders po ON po.id=i.order_id WHERE i.player_profile_id=? AND i.category_id=? AND po.tournament_id=? AND po.status<>'cancelled'`).bind(profileId,profileId,categoryId,tournamentId).all<{id:string;unsafe:number}>(),
+  ]);
+  if (entries.results.length>1 || entries.results.some(row=>row.safe!==1)) return fail("MANUAL_GROUP_OR_ENTRY_REVIEW_REQUIRED");
+  if (orders.results.length>1 || orders.results.some(row=>row.unsafe!==0)) return fail("MANUAL_PAYMENT_REVIEW_REQUIRED");
+  const entryId=entries.results[0]?.id??null, orderId=orders.results[0]?.id??null;
+  const eventId=uuid(),stamp=now();
+  // The audit row is the transaction gate; all subsequent writes depend on it.
+  const statements:D1PreparedStatement[]=[env.HUAU_DB.prepare(`INSERT INTO critical_audit_events (id,organization_id,tournament_id,actor_user_id,actor_type,action,entity_type,entity_id,summary,metadata_json,created_at)
+    SELECT ?,?,?,?,'user','admin_manual_category_cancelled','manual_registration',?,'Manual category cancelled',json_object('profileId',?,'categoryId',?,'categoryName',?,'entryType',?,'currency',?,'amountMinor',(SELECT COALESCE(SUM(i.amount_minor),0) FROM payment_order_items i WHERE i.order_id=? AND i.player_profile_id=? AND i.category_id=?)),?
+    WHERE EXISTS (SELECT 1 FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id JOIN tournament_player_categories pc ON pc.player_profile_id=p.id JOIN tournament_categories c ON c.id=pc.category_id JOIN tournaments t ON t.id=c.tournament_id
+      WHERE p.id=? AND p.tournament_id=? AND op.organization_id=? AND op.user_id IS NULL AND op.id=? AND p.player_status='confirmed' AND c.id=? AND t.id=? AND c.entry_type IN ('individual','pair') AND c.structure_locked=0 AND t.structure_locked=0 AND pc.partner_profile_id IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM tournament_player_categories WHERE category_id=? AND partner_profile_id=?)
+    AND NOT EXISTS(SELECT 1 FROM competitions WHERE category_id=?) AND NOT EXISTS(SELECT 1 FROM tournament_draw_sessions WHERE category_id=?)
+    AND NOT EXISTS(SELECT 1 FROM assisted_join_requests WHERE tournament_id=? AND category_id=? AND manual_profile_id=? AND status IN ('pending','approved'))
+    AND NOT EXISTS(SELECT 1 FROM tournament_settings s WHERE s.tournament_id=? AND s.payment_type='base_plus_extra' AND EXISTS(SELECT 1 FROM tournament_player_categories WHERE player_profile_id=? AND category_id<>?))
+    AND NOT EXISTS(SELECT 1 FROM tournament_entries e JOIN entry_members m ON m.entry_id=e.id WHERE e.category_id=? AND m.organization_person_id=? AND e.status NOT IN ('withdrawn','rejected') AND m.status IN ('accepted','manual') AND e.id<>COALESCE(?,''))
+    AND (? IS NULL OR EXISTS(SELECT 1 FROM tournament_entries e JOIN entry_members m ON m.entry_id=e.id WHERE e.id=? AND e.category_id=? AND m.organization_person_id=? AND m.status IN ('accepted','manual') AND ${LEGACY_SINGLE_SAFE_SQL}))
+    AND NOT EXISTS(SELECT 1 FROM payment_order_items i JOIN payment_orders po ON po.id=i.order_id WHERE i.player_profile_id=? AND i.category_id=? AND po.tournament_id=? AND po.status<>'cancelled' AND (po.id<>COALESCE(?,'') OR po.payer_profile_id IS NOT ? OR ${UNSAFE_MANUAL_ORDER_SQL}))
+    AND (? IS NULL OR EXISTS(SELECT 1 FROM payment_order_items i JOIN payment_orders po ON po.id=i.order_id WHERE i.player_profile_id=? AND i.category_id=? AND po.id=? AND po.status IN ('draft','awaiting_payment')))`).bind(
+    eventId,tournament.organizerOrganizationId,tournamentId,actor.id,profileId,profileId,categoryId,player.categoryName,player.entryType,player.currency??"UYU",orderId,profileId,categoryId,stamp,
+    profileId,tournamentId,tournament.organizerOrganizationId,player.personId,categoryId,tournamentId,categoryId,profileId,categoryId,categoryId,tournamentId,categoryId,profileId,tournamentId,profileId,categoryId,
+    categoryId,player.personId,entryId,entryId,entryId,categoryId,player.personId,profileId,categoryId,tournamentId,orderId,profileId,orderId,profileId,categoryId,orderId)];
+  if (entryId) statements.push(env.HUAU_DB.prepare(`DELETE FROM tournament_entries WHERE id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(entryId,eventId));
+  statements.push(env.HUAU_DB.prepare(`DELETE FROM tournament_player_categories WHERE player_profile_id=? AND category_id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(profileId,categoryId,eventId));
+  if (orderId) {
+    statements.push(env.HUAU_DB.prepare(`UPDATE payment_orders SET subtotal_minor=subtotal_minor-(SELECT COALESCE(SUM(i.amount_minor),0) FROM payment_order_items i WHERE i.order_id=payment_orders.id AND i.player_profile_id=? AND i.category_id=?),total_amount_minor=total_amount_minor-(SELECT COALESCE(SUM(i.amount_minor),0) FROM payment_order_items i WHERE i.order_id=payment_orders.id AND i.player_profile_id=? AND i.category_id=?),updated_at=?,version=version+1 WHERE id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(profileId,categoryId,profileId,categoryId,stamp,orderId,eventId));
+    statements.push(env.HUAU_DB.prepare(`DELETE FROM payment_order_items WHERE order_id=? AND player_profile_id=? AND category_id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(orderId,profileId,categoryId,eventId));
+    statements.push(env.HUAU_DB.prepare(`UPDATE payment_orders SET status='cancelled' WHERE id=? AND total_amount_minor=0 AND NOT EXISTS(SELECT 1 FROM payment_order_items WHERE order_id=?) AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(orderId,orderId,eventId));
+  }
+  statements.push(env.HUAU_DB.prepare(`UPDATE tournament_player_profiles SET payment_status=CASE WHEN EXISTS(SELECT 1 FROM payment_orders WHERE payer_profile_id=? AND status IN ('draft','awaiting_payment','pending_review')) THEN 'pending' ELSE 'paid' END,updated_at=?,version=version+1 WHERE id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(profileId,stamp,profileId,eventId));
+  statements.push(env.HUAU_DB.prepare(`UPDATE tournaments SET working_revision=working_revision+1,updated_at=? WHERE id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(stamp,tournamentId,eventId));
+  try {
+    const result=await env.HUAU_DB.batch(statements);
+    if (Number(result[0]?.meta?.changes??0)!==1) return fail("MANUAL_CANCELLATION_REVIEW_REQUIRED");
+  } catch(error) {
+    console.error("Manual cancellation transaction failed",error);
+    return fail("MANUAL_CANCELLATION_WRITE_FAILED",503);
+  }
+  await invalidatePublicParticipantsSnapshot(env,tournamentId);
+  return json({ok:true});
+}
+
+async function adminManualCancellationHistory(env:Env,tournamentId:string) {
+  const rows=await env.HUAU_DB.prepare(`SELECT a.id,a.entity_id as profileId,p.display_name as name,p.contact,a.created_at as createdAt,
+    json_extract(a.metadata_json,'$.categoryId') as categoryId,json_extract(a.metadata_json,'$.categoryName') as categoryName,
+    json_extract(a.metadata_json,'$.entryType') as entryType,json_extract(a.metadata_json,'$.currency') as currency,json_extract(a.metadata_json,'$.amountMinor') as amountMinor
+    FROM critical_audit_events a JOIN tournament_player_profiles p ON p.id=a.entity_id AND p.tournament_id=a.tournament_id
+    WHERE a.tournament_id=? AND a.action='admin_manual_category_cancelled' AND a.entity_type='manual_registration' ORDER BY a.created_at DESC`).bind(tournamentId).all<{id:string;profileId:string;name:string;contact:string;createdAt:number;categoryId:string;categoryName:string;entryType:"individual"|"pair";currency:string;amountMinor:number}>();
+  return rows.results.map(row=>({id:`manual-history:${row.id}`,userId:null,isManual:true,manualProfileId:row.profileId,registrationNumber:0,status:"cancelled",categoryId:row.categoryId,categoryName:row.categoryName,entryType:row.entryType,entryName:null,entryId:null,groupingState:"free",finalAmountMinor:row.amountMinor,baseAmountMinor:row.amountMinor,discountMinor:0,currency:row.currency,covered:false,paidAmountMinor:0,refundedAmountMinor:0,userName:row.name,userEmail:row.contact.includes('@')?row.contact:"",age:null,members:[],participantCount:1,priceScope:"per_person",waitlistPosition:null,createdAt:row.createdAt}));
+}
+
 async function organizerFinanceAccess(tournamentId: string, request: Request, env: Env, access: AccessHelpers) {
   const user = await access.requireUser(request, env);
   if (!user) return { response: json({ ok: false, code: "UNAUTHENTICATED" }, { status: 401 }) };
@@ -2752,7 +2881,8 @@ async function adminRegistrations(tournamentId: string, request: Request, env: E
   ).bind(tournamentId).all<RegistrationViewerRow & { priceScope: string; baseAmountMinor: number; discountMinor: number; userName: string; userEmail: string }>();
   const detailed = await registrationDetailsBulk(env, rows.results);
   const assisted = await assistedRegistrationViews(env,tournamentId);
-  return json({ ok: true, registrations: [...detailed,...assisted], publicUrl: `/tournaments/${allowed.tournament.slug}` });
+  const manualHistory = organizerMode ? [] : await adminManualCancellationHistory(env,tournamentId);
+  return json({ ok: true, registrations: [...detailed,...assisted,...manualHistory], publicUrl: `/tournaments/${allowed.tournament.slug}` });
 }
 
 async function adminCancelRegistration(registrationId: string, request: Request, env: Env, access: AccessHelpers) {
@@ -3082,6 +3212,10 @@ async function adminOnlineGrouping(
 
 export async function handleRegistrationApi(request: Request, env: Env, access: AccessHelpers): Promise<Response | null> {
   const url = new URL(request.url);
+  const adminDupr = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/participant-dupr-id$/);
+  if (adminDupr && request.method === "POST") return adminCorrectDuprId(decodeURIComponent(adminDupr[1]!),request,env,access);
+  const manualCancel = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/manual-category-cancel$/);
+  if (manualCancel && request.method === "POST") return adminCancelManualCategory(decodeURIComponent(manualCancel[1]!),request,env,access);
   const adminLinked = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/linked-registration$/);
   if (adminLinked && request.method === "POST") return adminRegisterLinkedPlayer(decodeURIComponent(adminLinked[1]!),request,env,access);
   const assistedAction = await handleAssistedAdminApi(request,env,access,recalcCompetitiveEntry);

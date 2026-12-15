@@ -613,7 +613,7 @@ export default {
     const paymentResponse = await handlePaymentApi(request, env, { requireUser, isOrgAdmin });
     if (paymentResponse) return paymentResponse;
 
-    const registrationResponse = await handleRegistrationApi(request, env, { requireUser, isOrgAdmin, refreshOrganizerCourtesyOrder });
+    const registrationResponse = await handleRegistrationApi(request, env, { requireUser, isOrgAdmin, refreshOrganizerCourtesyOrder, isPlatformAdmin });
     if (registrationResponse) return registrationResponse;
 
     const teamAdminResponse = await handleTeamAdminApi(request, env, url, {

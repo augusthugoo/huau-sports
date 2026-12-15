@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AdminActionNotice } from "./AdminActionNotice";
 import type { FormEvent, ReactNode } from "react";
 import {
   LEGACY_CATEGORY_PRESETS,
@@ -814,8 +815,7 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
       )}
       <div className="h3-pane">
 
-    {error&&<div className="tpw-alert">{error}</div>}
-    {notice&&<div className="notice-box">{notice}</div>}
+    <AdminActionNotice locale={locale} busy={busy} error={error} notice={notice} onDismiss={()=>{setError("");setNotice("");}}/>
 
     {tab==="overview"&&(mode==="admin"
       ?<AdminOverview detail={detail} locale={locale} setTab={openTab} go={go} organizationId={organizationId}/>

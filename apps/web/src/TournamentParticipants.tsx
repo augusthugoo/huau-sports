@@ -21,6 +21,8 @@ type Player = {
   duprSingles: number;
   duprDoubles: number;
   duprId?: string | null;
+  accountEmail?: string | null;
+  phone?: string | null;
   playerStatus: "pending" | "confirmed";
   notes: string;
 };
@@ -265,7 +267,19 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       else if (message) setNotice(message);
       scheduleRefresh(competitionChanged,syncPayments);
       return true;
-    } catch (e) { setError(e instanceof Error ? e.message : "PARTICIPANT_ACTION_FAILED"); return false; }
+    } catch (e) {
+      const code=e instanceof Error ? e.message : "PARTICIPANT_ACTION_FAILED";
+      const explanations:Record<string,string>={
+        PLATFORM_ADMIN_REQUIRED:tr(locale,"Solo administración de plataforma puede modificar la identidad DUPR global.","Only platform administrators may edit the global DUPR identity."),
+        DUPR_ID_CHANGED_REFRESH:tr(locale,"El ID cambió desde que abriste la ficha. Actualizá antes de volver a guardar.","The ID changed since the profile opened. Refresh before saving again."),
+        DUPR_ID_IN_USE_OR_CHANGED:tr(locale,"Ese DUPR ID ya está asignado a otro participante o cuenta, o la ficha cambió. Verificá y actualizá.","That DUPR ID is assigned to another participant or account, or the profile changed. Verify and refresh."),
+        INVALID_DUPR_ID:tr(locale,"Ingresá solamente el código DUPR, sin URL ni espacios internos.","Enter only the DUPR code, without a URL or internal spaces."),
+        MANUAL_PAYMENT_REVIEW_REQUIRED:tr(locale,"Hay actividad de pago: revisá Pagos antes de cancelar.","Payment activity exists: review Payments before cancelling."),
+        MANUAL_GROUP_OR_ENTRY_REVIEW_REQUIRED:tr(locale,"Primero resolvé la pareja o entrada competitiva existente.","Resolve the existing pair or competition entry first."),
+        MANUAL_CANCELLATION_REVIEW_REQUIRED:tr(locale,"No se canceló: revisá estructura, pareja, invitaciones y tarifa base de las demás categorías.","Not cancelled: review the structure, partner, invitations and base pricing of other categories."),
+      };
+      setError(explanations[code]??code);return false;
+    }
     finally { actionInFlight.current=false; setBusy(""); }
   };
 
@@ -285,6 +299,17 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     void act(`payment-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/linked-registration`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,action:"sync_payment"})}),tr(locale,"Cobros de esta persona reconciliados.","This person's charges reconciled."),false,false);
   };
 
+  const correctDuprId = (participant: Participant, event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!participant.player || actionInFlight.current) return;
+    const value=String(new FormData(event.currentTarget).get("correctedDuprId")??"").trim();
+    const previous=participant.player.duprId??null;
+    if ((value||null)===previous) return;
+    const scope=participant.userId?tr(locale,"su cuenta HUAU global","their global HUAU account"):tr(locale,"su ficha de este torneo","their profile in this tournament");
+    if (!window.confirm(tr(locale,`¿Cambiar el DUPR ID de ${participant.name} de ${previous||"sin ID"} a ${value||"sin ID"}? Se modifica ${scope}, no sus ratings ni pagos.`,`Change ${participant.name}'s DUPR ID from ${previous||"no ID"} to ${value||"no ID"}? This changes ${scope}, not ratings or payments.`))) return;
+    void act(`dupr-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/participant-dupr-id`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,duprId:value,expectedDuprId:previous})}),tr(locale,"DUPR ID actualizado.","DUPR ID updated."),true,false);
+  };
+
   const assignmentPayload = (form: FormData) => categories.filter((category) => form.get(`cat:${category.id}`) === "on").map((category) => ({
     categoryId: category.id,
     partnerProfileId: category.entryType === "pair" ? String(form.get(`partner:${category.id}`) || "") || null : null,
@@ -297,6 +322,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     const body = {
       displayName: [String(form.get("firstName")||"").trim(),String(form.get("lastName")||"").trim()].join(" ").trim(),
       manualAge: Number(form.get("manualAge")),
+      duprId: String(form.get("manualDuprId") || "").trim(),
       club: String(form.get("club") || ""), contact: String(form.get("contact") || ""),
       sportGender: String(form.get("sportGender") || "unspecified"), duprSingles: Number(form.get("duprSingles") || 0), duprDoubles: Number(form.get("duprDoubles") || 0),
       playerStatus: "confirmed", notes: String(form.get("notes") || ""), assignments: assignmentPayload(form),
@@ -336,6 +362,11 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
   };
 
   const cancelRegistration = (registration: AdminRegistration) => {
+    if (registration.isManual) {
+      if (!registration.manualProfileId || !window.confirm(tr(locale,`¿Cancelar solamente ${registration.categoryName} de ${registration.userName}? Se conserva la ficha y el historial. Si hay pagos, grupos o tarifas de paquete ambiguas, HUAU bloqueará la operación.`,`Cancel only ${registration.categoryName} for ${registration.userName}? The profile and history remain. Payments, groups or ambiguous package pricing will block the operation.`))) return;
+      void act(registration.id,()=>api(`/api/admin/tournaments/${tournamentId}/manual-category-cancel`,{method:"POST",body:JSON.stringify({profileId:registration.manualProfileId,categoryId:registration.categoryId})}),tr(locale,"Inscripción manual cancelada; historial conservado.","Manual registration cancelled; history preserved."),true,false);
+      return;
+    }
     const confirmed = window.confirm(tr(
       locale,
       `¿Cancelar la inscripción #${registration.registrationNumber} de ${registration.categoryName}? Esto la quitará de esa categoría y actualizará el cobro pendiente. Si el pago ya está en revisión o cobrado, HUAU no borrará el registro financiero.`,
@@ -376,7 +407,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       <div className="participant-admin-title"><div><div className="eyebrow">TOURNAMENT PEOPLE</div><h2>{tr(locale, "Participantes", "Participants")}</h2><p className="muted">{tr(locale, "Una sola vista por persona. Inscripción, armado competitivo y pago siguen siendo estados separados, pero ya no tenés que perseguir al jugador por tres pestañas.", "One person-centric view. Registration, competition setup and payment remain separate states without making you chase a player across three tabs.")}</p></div><div className="form-actions">{manualRefreshOnly && <button className="ghost small" disabled={busy !== ""} onClick={() => void load(false)}>{tr(locale, "Actualizar inscripciones", "Refresh registrations")}</button>}<button className="ghost small" disabled={!publicUrl} onClick={() => { if (publicUrl) void navigator.clipboard.writeText(`${window.location.origin}${publicUrl}`); }}>{tr(locale, "Copiar link de inscripción", "Copy registration link")}</button><button className="ghost small" onClick={openPayments}>{tr(locale, "Abrir bandeja de Pagos", "Open Payments queue")}</button><button className="light small" onClick={() => setShowCreate((value) => !value)}>{showCreate ? tr(locale, "Cerrar alta", "Close form") : tr(locale, "+ Agregar participante", "+ Add participant")}</button></div></div>
       {showCreate && <form className="participant-create-form" onSubmit={createManual}>
         <div className="participant-form-grid four"><ParticipantField name="firstName" label={tr(locale,"Nombre","First name")} required/><ParticipantField name="lastName" label={tr(locale,"Apellido","Last name")} required/><ParticipantField name="manualAge" label={tr(locale,"Edad al torneo","Age at event")} type="number" step="1" required/><ParticipantField name="contact" label={tr(locale, "Contacto (opcional)", "Contact (optional)")}/><ParticipantSelect name="sportGender" label={tr(locale, "Género deportivo", "Sport gender")} value="unspecified" options={[["unspecified",tr(locale,"Sin especificar","Unspecified")],["male",tr(locale,"Masculino","Male")],["female",tr(locale,"Femenino","Female")]]}/></div>
-        <div className="participant-form-grid three"><ParticipantField name="duprSingles" label="DUPR Singles" type="number" step="0.01"/><ParticipantField name="duprDoubles" label="DUPR Doubles" type="number" step="0.01"/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")}/></div>
+        <div className="participant-form-grid three"><ParticipantField name="manualDuprId" label="DUPR ID (opcional / optional)"/><ParticipantField name="duprSingles" label="DUPR Singles" type="number" step="0.01"/><ParticipantField name="duprDoubles" label="DUPR Doubles" type="number" step="0.01"/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")}/></div>
         <ParticipantAssignments locale={locale} categories={categories} players={players} allowTeams/>
         <p className="muted">{tr(locale,"Inscripción excepcional, sin crear cuenta. Las categorías seleccionadas también cuentan en la página pública y generan cobros manuales.","Admin-assisted entry without an account; assigned categories count publicly and create manual payment orders.")}</p>
         <button className="light" disabled={busy === "create"}>{busy === "create" ? "…" : tr(locale,"Agregar participante","Add participant")}</button>
@@ -390,12 +421,13 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     <div className="participant-kpis"><button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}><strong>{counts.all}</strong><span>{tr(locale,"Todos","All")}</span></button><button className={filter === "current" ? "active" : ""} onClick={() => setFilter("current")}><strong>{counts.current}</strong><span>{tr(locale,"Vigentes","Current")}</span></button><button className={filter === "pending" ? "active" : ""} onClick={() => setFilter("pending")}><strong>{counts.pending}</strong><span>{tr(locale,"En proceso","In progress")}</span></button><button className={filter === "history" ? "active" : ""} onClick={() => setFilter("history")}><strong>{counts.history}</strong><span>{tr(locale,"Historial","History")}</span></button></div>
     <div className="participant-toolbar"><input value={query} onChange={(event: { target: { value: string } }) => setQuery(event.target.value)} placeholder={tr(locale,"Buscar por nombre, email, club o categoría…","Search name, email, club or category…")}/><span>{filtered.length} / {participants.length}</span></div>
 
-    <div className="participant-list">{filtered.length ? filtered.map((participant) => <ParticipantCard key={participant.key} participant={participant} locale={locale} tournamentId={tournamentId} categories={categories} players={players} playerCategories={playerCategories} refreshAfterAssisted={() => scheduleRefresh(true)} busy={busy} savePlayer={savePlayer} linkedRegistration={linkedRegistration} reconcileLinkedPayment={reconcileLinkedPayment} removeFromSetup={removeFromSetup} addOnlineToSetup={addOnlineToSetup} cancelRegistration={cancelRegistration} promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge} openPayments={openPayments}/>) : <div className="empty-state">{tr(locale,"No hay participantes para este filtro.","No participants match this filter.")}</div>}</div>
+    <div className="participant-list">{filtered.length ? filtered.map((participant) => <ParticipantCard key={participant.key} participant={participant} locale={locale} tournamentId={tournamentId} categories={categories} players={players} playerCategories={playerCategories} refreshAfterAssisted={() => scheduleRefresh(true)} busy={busy} savePlayer={savePlayer} correctDuprId={correctDuprId} linkedRegistration={linkedRegistration} reconcileLinkedPayment={reconcileLinkedPayment} removeFromSetup={removeFromSetup} addOnlineToSetup={addOnlineToSetup} cancelRegistration={cancelRegistration} promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge} openPayments={openPayments}/>) : <div className="empty-state">{tr(locale,"No hay participantes para este filtro.","No participants match this filter.")}</div>}</div>
   </section>;
 }
 
-function ParticipantCard({ participant, locale, tournamentId, categories, players, playerCategories, refreshAfterAssisted, busy, savePlayer, linkedRegistration, reconcileLinkedPayment, removeFromSetup, addOnlineToSetup, cancelRegistration, promote, discount, courtesy, restoreCharge, openPayments }: {
+function ParticipantCard({ participant, locale, tournamentId, categories, players, playerCategories, refreshAfterAssisted, busy, savePlayer, correctDuprId, linkedRegistration, reconcileLinkedPayment, removeFromSetup, addOnlineToSetup, cancelRegistration, promote, discount, courtesy, restoreCharge, openPayments }: {
   participant: Participant; locale: Locale; tournamentId: string; categories: Category[]; players: Player[]; playerCategories: Assignment[]; refreshAfterAssisted: () => void; busy: string;
+  correctDuprId: (participant: Participant, event: FormEvent<HTMLFormElement>) => void;
   linkedRegistration: (participant: Participant, event: FormEvent<HTMLFormElement>) => void; reconcileLinkedPayment: (participant: Participant) => void;
   savePlayer: (participant: Participant, event: FormEvent<HTMLFormElement>) => void; removeFromSetup: (participant: Participant) => void; addOnlineToSetup: (participant: Participant) => void;
   cancelRegistration: (registration: AdminRegistration) => void; promote: (registration: AdminRegistration) => void; discount: (registration: AdminRegistration) => void; courtesy: (registration: AdminRegistration) => void; restoreCharge: (registration: AdminRegistration) => void; openPayments: () => void;
@@ -414,13 +446,20 @@ function ParticipantCard({ participant, locale, tournamentId, categories, player
   const paid = participant.orders.reduce((sum, order) => sum + order.amountPaidMinor - order.amountRefundedMinor, 0);
 
   return <article className="participant-card">
-    <header className="participant-card-head"><div className="participant-identity"><strong>{participant.name}</strong><span>{participant.email || participant.player?.club || tr(locale,"Sin contacto","No contact")}</span></div><div className="participant-state-grid"><ParticipantState label={tr(locale,"Inscripción","Registration")} value={registrationLabel(participant.registrations, locale)} tone={registrationTone(participant.registrations)}/><ParticipantState label={tr(locale,"Competencia","Competition")} value={participant.player ? tr(locale,"Ficha activa","Active profile") : tr(locale,"Sin ficha","No profile")} tone={participant.player ? "strong" : "neutral"}/><ParticipantState label={tr(locale,"Pago","Payment")} value={paymentLabel(participant.orders, locale)} tone={paymentTone(participant.orders)}/></div></header>
+    <header className="participant-card-head"><div className="participant-identity"><strong>{participant.name}</strong><span>{tr(locale,"Correo","Email")}: {participant.player?.accountEmail || (participant.email.includes("@") ? participant.email : tr(locale,"Sin correo","No email"))}</span><span>{tr(locale,"Teléfono","Phone")}: {participant.player?.phone || tr(locale,"No registrado","Not recorded")}</span></div><div className="participant-state-grid"><ParticipantState label={tr(locale,"Inscripción","Registration")} value={registrationLabel(participant.registrations, locale)} tone={registrationTone(participant.registrations)}/><ParticipantState label={tr(locale,"Competencia","Competition")} value={participant.player ? tr(locale,"Ficha activa","Active profile") : tr(locale,"Sin ficha","No profile")} tone={participant.player ? "strong" : "neutral"}/><ParticipantState label={tr(locale,"Pago","Payment")} value={paymentLabel(participant.orders, locale)} tone={paymentTone(participant.orders)}/></div></header>
     {participant.player && <div className="participant-tags"><span>DUPR ID: {participant.player.duprId || tr(locale,"Sin ID","No ID")}</span></div>}
     {categoryNames.length > 0 && <div className="participant-tags">{categoryNames.map((name) => <span key={name}>{name}</span>)}</div>}
     <details className="participant-manage"><summary>{tr(locale,"Administrar participante","Manage participant")}</summary>
       <div className="participant-manage-grid">
+        {participant.player && <section className="participant-subpanel"><div className="participant-subpanel-title"><h3>{tr(locale,"Identidad DUPR","DUPR identity")}</h3></div>
+          <form className="participant-edit-form" key={`${participant.player.id}:${participant.player.duprId??""}`} onSubmit={(event:FormEvent<HTMLFormElement>)=>correctDuprId(participant,event)}>
+            <label><span>DUPR ID</span><input name="correctedDuprId" defaultValue={participant.player.duprId??""} maxLength={80} autoComplete="off"/></label>
+            <small className="muted">{participant.userId?tr(locale,"Solo administración de plataforma. Corrige el ID global de la cuenta, no los ratings. Dejar vacío elimina el ID tras confirmar.","Platform administrators only. Corrects the global account ID, not ratings. Blank clears the ID after confirmation."):tr(locale,"ID de este torneo, sin crear cuenta HUAU. Dejar vacío elimina el ID tras confirmar.","Tournament-scoped ID, no HUAU account needed. Blank clears the ID after confirmation.")}</small>
+            <button className="light small" disabled={busy!==""}>{tr(locale,"Guardar DUPR ID","Save DUPR ID")}</button>
+          </form>
+        </section>}
         <section className="participant-subpanel"><div className="participant-subpanel-title"><div><span className="eyebrow">REGISTRATION</span><h3>{tr(locale,"Inscripciones","Registrations")}</h3></div><strong>{currentRegistrations.length}</strong></div>
-          {currentRegistrations.length ? <div className="participant-registration-list">{currentRegistrations.map((registration) => <div className="participant-registration-row" key={registration.id}><div><span className={`pill status-${registration.status}`}>{registration.isManual?tr(locale,"Manual","Manual"):`#${registration.registrationNumber}`} · {registration.status}</span><strong>{registration.categoryName}</strong><small>{groupingLabel(registration, locale)} · {money(registration.finalAmountMinor, registration.currency)}</small></div><div className="form-actions">{!registration.isManual && registration.status === "waitlisted" && <button className="light small" disabled={busy === registration.id} onClick={() => promote(registration)}>{tr(locale,"Promover","Promote")}</button>}{!registration.isManual && <button className="ghost small" disabled={busy === registration.id} onClick={() => discount(registration)}>{tr(locale, "Descuento", "Discount")}</button>}{!registration.isManual && <button className="ghost small" disabled={busy === registration.id} onClick={() => courtesy(registration)}>{tr(locale, "Cortesía", "Courtesy")}</button>}{!registration.isManual && registration.discountMinor > 0 && <button className="ghost small" disabled={busy === registration.id} onClick={() => restoreCharge(registration)}>{tr(locale,"Restaurar cobro","Restore charge")}</button>}{!registration.isManual && <button className="danger small" disabled={busy === registration.id} onClick={() => cancelRegistration(registration)}>{tr(locale, "Cancelar inscripción", "Cancel registration")}</button>}</div></div>)}</div> : participant.registrations.length > 0 ? <p className="muted">{tr(locale,"No tiene inscripciones activas. Las canceladas quedaron guardadas únicamente en Historial.","There are no active registrations. Cancelled registrations are kept only in History.")}</p> : <p className="muted">{tr(locale,"Alta manual: no tiene una inscripción online separada. Su participación competitiva se gestiona en la ficha de abajo.","Manual entry: there is no separate online registration. Competition participation is managed in the profile below.")}</p>}
+          {currentRegistrations.length ? <div className="participant-registration-list">{currentRegistrations.map((registration) => <div className="participant-registration-row" key={registration.id}><div><span className={`pill status-${registration.status}`}>{registration.isManual?tr(locale,"Manual","Manual"):`#${registration.registrationNumber}`} · {registration.status}</span><strong>{registration.categoryName}</strong><small>{groupingLabel(registration, locale)} · {money(registration.finalAmountMinor, registration.currency)}</small></div><div className="form-actions">{!registration.isManual && registration.status === "waitlisted" && <button className="light small" disabled={busy === registration.id} onClick={() => promote(registration)}>{tr(locale,"Promover","Promote")}</button>}{!registration.isManual && <button className="ghost small" disabled={busy === registration.id} onClick={() => discount(registration)}>{tr(locale, "Descuento", "Discount")}</button>}{!registration.isManual && <button className="ghost small" disabled={busy === registration.id} onClick={() => courtesy(registration)}>{tr(locale, "Cortesía", "Courtesy")}</button>}{!registration.isManual && registration.discountMinor > 0 && <button className="ghost small" disabled={busy === registration.id} onClick={() => restoreCharge(registration)}>{tr(locale,"Restaurar cobro","Restore charge")}</button>}{<button className="danger small" disabled={busy !== "" || (registration.isManual && (registration.entryType==="team" || registration.groupingState==="paired"))} onClick={() => cancelRegistration(registration)}>{tr(locale, "Cancelar inscripción", "Cancel registration")}</button>}</div></div>)}</div> : participant.registrations.length > 0 ? <p className="muted">{tr(locale,"No tiene inscripciones activas. Las canceladas quedaron guardadas únicamente en Historial.","There are no active registrations. Cancelled registrations are kept only in History.")}</p> : <p className="muted">{tr(locale,"Alta manual: no tiene una inscripción online separada. Su participación competitiva se gestiona en la ficha de abajo.","Manual entry: there is no separate online registration. Competition participation is managed in the profile below.")}</p>}
           {participant.userId && participant.player && <div className="participant-empty-action">
             {adminCategories.length>0 && <form className="participant-edit-form" onSubmit={(event: FormEvent<HTMLFormElement>)=>linkedRegistration(participant,event)}>
               <label><span>{tr(locale,"Agregar o regularizar inscripción","Add or regularize registration")}</span><select name="adminCategoryId" required defaultValue=""><option value="" disabled>{tr(locale,"Elegir categoría","Choose category")}</option>{adminCategories.map(row=><option key={row.id} value={row.id}>{row.name}{assignments.has(row.id)?tr(locale," · Solo en armado"," · Setup only"):""}</option>)}</select></label>
@@ -430,7 +469,7 @@ function ParticipantCard({ participant, locale, tournamentId, categories, player
             </form>}
             <button type="button" className="ghost small" disabled={busy!==""} onClick={()=>reconcileLinkedPayment(participant)}>{tr(locale,"Reconciliar cobros de esta persona","Reconcile this person's charges")}</button>
           </div>}
-          {historyRegistrations.length > 0 && <details className="participant-history"><summary>{tr(locale,"Cancelaciones e historial","Cancellations & history")} · {historyRegistrations.length}</summary>{historyRegistrations.map((registration) => <div key={registration.id}><span>#{registration.registrationNumber}</span><strong>{registration.categoryName}</strong><small>{registration.status}</small></div>)}</details>}
+          {historyRegistrations.length > 0 && <details className="participant-history"><summary>{tr(locale,"Cancelaciones e historial","Cancellations & history")} · {historyRegistrations.length}</summary>{historyRegistrations.map((registration) => <div key={registration.id}><span>{registration.isManual?tr(locale,"Manual","Manual"):`#${registration.registrationNumber}`}</span><strong>{registration.categoryName}</strong><small>{registration.status}</small></div>)}</details>}
         </section>
 
         <section className="participant-subpanel"><div className="participant-subpanel-title"><div><span className="eyebrow">COMPETITION</span><h3>{tr(locale,"Armado competitivo","Competition setup")}</h3></div>{participant.player && <span className="pill strong">{participant.player.playerStatus}</span>}</div>

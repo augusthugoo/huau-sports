@@ -797,6 +797,7 @@ export const tournamentPlayerProfiles = sqliteTable(
     contact: text("contact").notNull().default(""),
     duprSingles: real("dupr_singles").notNull().default(0),
     duprDoubles: real("dupr_doubles").notNull().default(0),
+    duprId: text("dupr_id"),
     paymentStatus: text("payment_status", { enum: ["pending", "paid"] }).notNull().default("pending"),
     playerStatus: text("player_status", { enum: ["pending", "confirmed"] }).notNull().default("confirmed"),
     notes: text("notes").notNull().default(""),

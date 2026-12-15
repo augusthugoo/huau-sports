@@ -1,4 +1,5 @@
 import { isValidCategoryDuprMax, categoryDuprMode } from "../CategoryDuprPolicy";
+import { normalizeAdminDuprId, MANUAL_DUPR_CONFLICT_SQL } from "../AdminProfileSafety";
 import { blocksLegacyPair, LEGACY_PAIR_UNREFERENCED_SQL } from "../PairEntryIntegrity";
 import {
   advanceLiveDraw,
@@ -317,6 +318,8 @@ type PlayerProfileRow = {
   duprSingles: number;
   duprDoubles: number;
   duprId?: string | null;
+  accountEmail?: string | null;
+  phone?: string | null;
   paymentStatus: "pending" | "paid";
   playerStatus: "pending" | "confirmed";
   sportGender: "male" | "female" | "unspecified";
@@ -2113,9 +2116,9 @@ async function tournamentWorkspaceParticipants(env: Env, tournament: TournamentR
   const [players, playerCategories] = await Promise.all([
     env.HUAU_DB.prepare(
       `SELECT p.id,p.tournament_id as tournamentId,p.organization_person_id as organizationPersonId,op.user_id as userId,p.display_name as displayName,p.club,p.contact,
-              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles${includeDuprId ? ",up.dupr_id as duprId" : ""},p.payment_status as paymentStatus,p.player_status as playerStatus,
+              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles${includeDuprId ? ",CASE WHEN op.user_id IS NULL THEN p.dupr_id ELSE up.dupr_id END as duprId,CASE WHEN op.user_id IS NOT NULL THEN COALESCE(NULLIF(TRIM(u.email),''),NULLIF(TRIM(op.email),'')) ELSE COALESCE(NULLIF(TRIM(op.email),''),CASE WHEN INSTR(p.contact,'@')>0 THEN p.contact END) END as accountEmail,CASE WHEN op.user_id IS NOT NULL THEN CASE WHEN INSTR(COALESCE(up.phone,''),'@')=0 THEN NULLIF(TRIM(up.phone),'') END ELSE CASE WHEN INSTR(COALESCE(op.phone,''),'@')=0 THEN NULLIF(TRIM(op.phone),'') END END as phone" : ""},p.payment_status as paymentStatus,p.player_status as playerStatus,
               COALESCE(op.sport_gender,'unspecified') as sportGender,p.notes,p.sort_order as sortOrder,p.created_at as createdAt,p.updated_at as updatedAt
-         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id${includeDuprId ? " LEFT JOIN user_profiles up ON up.user_id=op.user_id" : ""}
+         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id${includeDuprId ? ' LEFT JOIN user_profiles up ON up.user_id=op.user_id LEFT JOIN "user" u ON u.id=op.user_id' : ""}
         WHERE p.tournament_id=? ORDER BY p.sort_order,p.display_name`,
     ).bind(tournament.id).all<PlayerProfileRow>(),
     loadPlayerAssignments(env, tournament.id),
@@ -2836,9 +2839,9 @@ async function tournamentParticipantsCore(env: Env, tournament: TournamentRow) {
   const [players, assignments] = await Promise.all([
     env.HUAU_DB.prepare(
       `SELECT p.id,p.tournament_id as tournamentId,p.organization_person_id as organizationPersonId,op.user_id as userId,p.display_name as displayName,p.club,p.contact,
-              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,up.dupr_id as duprId,p.payment_status as paymentStatus,p.player_status as playerStatus,
+              p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,CASE WHEN op.user_id IS NULL THEN p.dupr_id ELSE up.dupr_id END as duprId,CASE WHEN op.user_id IS NOT NULL THEN COALESCE(NULLIF(TRIM(u.email),''),NULLIF(TRIM(op.email),'')) ELSE COALESCE(NULLIF(TRIM(op.email),''),CASE WHEN INSTR(p.contact,'@')>0 THEN p.contact END) END as accountEmail,CASE WHEN op.user_id IS NOT NULL THEN CASE WHEN INSTR(COALESCE(up.phone,''),'@')=0 THEN NULLIF(TRIM(up.phone),'') END ELSE CASE WHEN INSTR(COALESCE(op.phone,''),'@')=0 THEN NULLIF(TRIM(op.phone),'') END END as phone,p.payment_status as paymentStatus,p.player_status as playerStatus,
               COALESCE(op.sport_gender,'unspecified') as sportGender,p.notes,p.sort_order as sortOrder,p.created_at as createdAt,p.updated_at as updatedAt
-         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id LEFT JOIN user_profiles up ON up.user_id=op.user_id
+         FROM tournament_player_profiles p LEFT JOIN organization_people op ON op.id=p.organization_person_id LEFT JOIN user_profiles up ON up.user_id=op.user_id LEFT JOIN "user" u ON u.id=op.user_id
         WHERE p.tournament_id=? ORDER BY p.sort_order,p.display_name`,
     ).bind(tournament.id).all<PlayerProfileRow>(),
     loadPlayerAssignments(env, tournament.id),
@@ -3596,8 +3599,13 @@ export async function handleTournamentAdminApi(
     const tournamentId = decodeURIComponent(tournamentPlayers[1]!);
     const accessResult = await tournamentForAccess(tournamentId,request,env,access);
     if (accessResult instanceof Response) return accessResult;
-    const body = await readJson<{sourceUserId?:string;displayName?:string;manualAge?:number;club?:string;contact?:string;sportGender?:string;duprSingles?:number;duprDoubles?:number;paymentStatus?:string;playerStatus?:string;notes?:string;assignments?:PlayerAssignmentInput[];confirmImpact?:boolean}>(request);
+    const body = await readJson<{sourceUserId?:string;displayName?:string;manualAge?:number;duprId?:unknown;club?:string;contact?:string;sportGender?:string;duprSingles?:number;duprDoubles?:number;paymentStatus?:string;playerStatus?:string;notes?:string;assignments?:PlayerAssignmentInput[];confirmImpact?:boolean}>(request);
     const sourceUserId = body.sourceUserId?.trim() || null;
+    const parsedDupr = normalizeAdminDuprId(body.duprId === undefined ? "" : body.duprId);
+    if (!parsedDupr.ok) return json({ok:false,code:"INVALID_DUPR_ID"},{status:400});
+    const manualDuprId = sourceUserId ? null : parsedDupr.value;
+    if (sourceUserId && parsedDupr.value!==null) return json({ok:false,code:"USE_ACCOUNT_DUPR_CORRECTION"},{status:409});
+    if (manualDuprId!==null && await env.HUAU_DB.prepare(MANUAL_DUPR_CONFLICT_SQL).bind(tournamentId,"",manualDuprId,tournamentId,manualDuprId).first()) return json({ok:false,code:"DUPR_ID_IN_USE_OR_CHANGED"},{status:409});
     const sourceIdentity = sourceUserId ? await sourceUserIdentityForTournament(env,accessResult.tournament,sourceUserId) : null;
     if (sourceUserId && !sourceIdentity) return json({ok:false,code:"SOURCE_USER_NOT_ACTIVE_IN_TOURNAMENT"},{status:409});
     if (sourceIdentity) {
@@ -3641,10 +3649,15 @@ export async function handleTournamentAdminApi(
     const profileId = uuid(); const personId = sourceIdentity?.personId ?? await createOrUpdateOrganizationPerson(env,accessResult.tournament,null,displayName,contact,sportGender);
     const sort = await env.HUAU_DB.prepare(`SELECT COALESCE(MAX(sort_order),-1)+1 as nextSort FROM tournament_player_profiles WHERE tournament_id=?`).bind(tournamentId).first<{nextSort:number}>();
     const stamp=unixNow();
-    await env.HUAU_DB.prepare(
-      `INSERT INTO tournament_player_profiles (id,tournament_id,organization_person_id,display_name,club,contact,dupr_singles,dupr_doubles,payment_status,player_status,notes,sort_order,created_at,updated_at,version)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
-    ).bind(profileId,tournamentId,personId,displayName,body.club?.trim()??"",contact,Number(body.duprSingles??0),Number(body.duprDoubles??0),normalizedPaymentStatus(body.paymentStatus),normalizedPlayerStatus(body.playerStatus),body.notes?.trim()??"",sort?.nextSort??0,stamp,stamp).run();
+    const insertedProfile = await env.HUAU_DB.prepare(
+      `INSERT INTO tournament_player_profiles (id,tournament_id,organization_person_id,display_name,club,contact,dupr_singles,dupr_doubles,dupr_id,payment_status,player_status,notes,sort_order,created_at,updated_at,version)
+       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1 WHERE (? IS NULL OR NOT EXISTS (${MANUAL_DUPR_CONFLICT_SQL}))`,
+    ).bind(profileId,tournamentId,personId,displayName,body.club?.trim()??"",contact,Number(body.duprSingles??0),Number(body.duprDoubles??0),manualDuprId,normalizedPaymentStatus(body.paymentStatus),normalizedPlayerStatus(body.playerStatus),body.notes?.trim()??"",sort?.nextSort??0,stamp,stamp,manualDuprId,tournamentId,"",manualDuprId,tournamentId,manualDuprId).run();
+    if (Number(insertedProfile.meta?.changes??0)!==1) {
+      // A concurrent ID assignment won the race. The new person has no profile/entry.
+      if (!sourceUserId) await env.HUAU_DB.prepare(`DELETE FROM organization_people WHERE id=? AND user_id IS NULL AND NOT EXISTS (SELECT 1 FROM tournament_player_profiles WHERE organization_person_id=?) AND NOT EXISTS (SELECT 1 FROM entry_members WHERE organization_person_id=?)`).bind(personId,personId,personId).run().catch(()=>undefined);
+      return json({ok:false,code:"DUPR_ID_IN_USE_OR_CHANGED"},{status:409});
+    }
     if (!sourceUserId) await env.HUAU_DB.prepare(`UPDATE tournament_player_profiles SET manual_age=? WHERE id=?`).bind(Number(body.manualAge),profileId).run();
     try { await replacePlayerAssignments(env,profileId,assignments); } catch(error) { await env.HUAU_DB.prepare(`DELETE FROM tournament_player_profiles WHERE id=?`).bind(profileId).run(); return json({ok:false,code:error instanceof Error?error.message:"PLAYER_ASSIGNMENT_FAILED"},{status:409}); }
     await Promise.all(affectedIds.map((categoryId)=>syncDerivedEntriesForCategory(env,categoryId,accessResult.user.id)));

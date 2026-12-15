@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AdminActionNotice } from "./AdminActionNotice";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
 
@@ -339,7 +340,7 @@ export function TournamentPaymentsAdmin({ tournamentId, locale, manualRefreshOnl
 
   return <section className="payment-admin-section">
     <div className="section-heading"><div><div className="eyebrow">PAYMENTS</div><h2>{tr(locale, "Cobros del torneo", "Tournament payments")}</h2><p>{tr(locale, "Transferencia, efectivo y Mercado Pago comparten un único registro financiero.", "Bank transfer, cash and Mercado Pago share one financial ledger.")}</p></div><button className="ghost" onClick={() => void load(true)} disabled={busy !== ""}>{tr(locale, "Sincronizar cobros", "Sync payments")}</button></div>
-    {error && <div className="error-box">{error}</div>}{notice && <div className="notice-box">{notice}</div>}
+    <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} onDismiss={()=>{setError("");setNotice("");}}/>
     <div className="payment-kpis"><div><span>{tr(locale, "Esperado", "Expected")}</span><strong>{money(data.summary.expectedMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "Cobrado neto", "Net paid")}</span><strong>{money(data.summary.paidMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "Pendiente", "Pending")}</span><strong>{money(data.summary.pendingMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "En revisión", "Review")}</span><strong>{money(data.summary.reviewMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "Devuelto", "Refunded")}</span><strong>{money(data.summary.refundedMinor, settings.bankCurrency)}</strong></div></div>
 
     <article className="panel"><div className="payment-order-head"><div><h2>{tr(locale, "Configuración de cobro", "Payment settings")}</h2><p>{tr(locale, "Habilitá sólo los métodos que quieras ofrecer en este torneo.", "Enable only the methods you want for this tournament.")}</p></div></div><form className="payment-settings-form" onSubmit={saveSettings}>

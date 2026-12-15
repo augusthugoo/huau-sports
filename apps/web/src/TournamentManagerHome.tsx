@@ -1,4 +1,5 @@
 import type { Locale } from "./i18n";
+import { AdminActionNotice } from "./AdminActionNotice";
 import { managerUrl } from "./TournamentManagerNav";
 import { TournamentOrganizerAssignment } from "./TournamentOrganizerAssignment";
 
@@ -56,7 +57,7 @@ export function TournamentManagerHome({
           <div className="h3-operator-actions"><button onClick={onCreateAccess} disabled={Boolean(busy)}>{busy === "share" ? "…" : dayState?.hasOperatorAccess ? tr(locale,"Regenerar enlace","Regenerate link") : tr(locale,"Generar enlace","Generate link")}</button>{dayState?.hasOperatorAccess ? <button disabled={Boolean(busy)} onClick={onRevokeAccess}>{tr(locale,"Revocar acceso","Revoke access")}</button> : null}</div>
         </div>
       </details>
-      {error ? <p role="alert" className="h3-error">{error}</p> : null}{notice ? <p role="status" className="h3-notice">{notice}</p> : null}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice}/>
     </div>
   </main>;
 }
