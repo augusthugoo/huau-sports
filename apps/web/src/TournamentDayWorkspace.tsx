@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { DuprExportPanel } from "./DuprExportPanel";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
@@ -197,6 +198,7 @@ export function TournamentDayWorkspace(props: Props) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [localPending,setLocalPending]=useState(0);
   const [adminDiff, setAdminDiff] = useState<AdminMergePreview | null>(null);
   const adminIncomingRef = useRef<TournamentDayReformSnapshot | null>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
@@ -354,7 +356,7 @@ export function TournamentDayWorkspace(props: Props) {
     async (fn: (snapshot: TournamentDayReformSnapshot) => void, message?: string, kind: "structure" | "live" | "neutral" = "neutral") => {
       const current = sessionRef.current;
       if (!current) return;
-      setError("");
+      setError("");setNotice("");setLocalPending(n=>n+1);
       try {
         const snapshot = initializeReformSnapshot(cloneDay(current.snapshot) as TournamentDayReformSnapshot);
         fn(snapshot);
@@ -371,10 +373,10 @@ export function TournamentDayWorkspace(props: Props) {
           snapshot,
         };
         await install(next);
-        if (message) setNotice(message);
+        setNotice(message || tr(locale,"Cambios guardados en este dispositivo. No implica publicación.","Changes saved on this device. Not necessarily published."));
       } catch (mutationError) {
         setError(localMutationError(locale, mutationError));
-      }
+      } finally { setLocalPending(n=>Math.max(0,n-1)); }
     },
     [install],
   );
@@ -844,7 +846,7 @@ export function TournamentDayWorkspace(props: Props) {
         <div className="h3-pane">
 
       <EpicErrorModal locale={locale} error={error} onClose={() => setError("")} />
-      {notice ? <div className="notice-box">{notice}</div> : null}
+      <AdminActionNotice locale={locale} busy={Boolean(busy || localPending>0)} error={""} notice={error?"":notice}/>
 
       {tab === "overview" ? (
         <DayOverview

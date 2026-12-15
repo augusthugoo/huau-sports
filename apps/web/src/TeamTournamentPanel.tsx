@@ -1,3 +1,4 @@
+import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
 import { actualTeamPlayerIds, teamResultParticipantsFromForm } from "./TeamResultParticipants";
 import type { TeamResultParticipants } from "@huau/core";
@@ -259,6 +260,7 @@ export function TeamTournamentPanel({ tournamentId, locale, adminOnly = false }:
     try {
       await fn();
       refresh = true;
+      showActionNotice(locale,"success",tr(locale,"Operación registrada.","Operation recorded."));
     } catch (mutationError) {
       if (mutationError instanceof ApiError && mutationError.code === "STRUCTURE_CHANGE_CONFIRM_REQUIRED") return;
       setError(mutationError instanceof Error ? mutationError.message : "TEAM_MUTATION_FAILED");
@@ -288,7 +290,7 @@ export function TeamTournamentPanel({ tournamentId, locale, adminOnly = false }:
         <span className="pill strong">PHASE 5C</span>
       </article>
 
-      {error ? <div className="tpw-alert">{error}</div> : null}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/>
 
       <TeamCategoryCreate tournamentId={tournamentId} locale={locale} busy={busy} mutate={mutate} />
 
@@ -887,9 +889,9 @@ export function TeamResultsPanel({ tournamentId, locale }: Props) {
   const items=teamResultItems(detail);
   const active=items.filter(item=>item.match.status!=="finished"&&item.match.status!=="skipped"&&item.match.scheduleStatus!=="cancelled");
   const completed=items.filter(item=>item.match.status==="finished");
-  const mutate=async(fn:()=>Promise<unknown>)=>{setBusy(true);setMutationError("");let refresh=false;try{await fn();refresh=true;}catch(e){setMutationError(e instanceof Error?e.message:"TEAM_RESULT_FAILED");}finally{setBusy(false);}if(refresh)void reload();};
+  const mutate=async(fn:()=>Promise<unknown>)=>{setBusy(true);setMutationError("");let refresh=false;try{await fn();refresh=true;showActionNotice(locale,"success",tr(locale,"Resultado registrado.","Result recorded."));}catch(e){setMutationError(e instanceof Error?e.message:"TEAM_RESULT_FAILED");}finally{setBusy(false);}if(refresh)void reload();};
   const row=(item:TeamResultItem,next=false)=><article className={`team-global-result ${next?"is-next":""}`} key={item.match.id}><div className="team-global-result-context"><span className="pill">TEAM · {item.category.name}</span><strong>{item.encounter.sideA} — {item.encounter.sideB}</strong><small>{item.match.scheduleStart?`${new Date(item.match.scheduleStart*1000).toLocaleString("es-UY",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})} · ${item.match.courtLabel??"—"}`:tr(locale,"Sin horario","Unscheduled")} · {tr(locale,"Grupo","Group")} {item.encounter.groupName??"—"}</small></div><TeamRubberResultEditor match={item.match} rubberLabel={item.label} sideA={item.encounter.sideA} sideB={item.encounter.sideB} category={item.category} encounter={item.encounter} locale={locale} busy={busy} mutate={mutate}/></article>;
-  return <section className="tpw-stack team-global-results"><article className="panel"><div className="panel-title"><div><div className="eyebrow">TEAM RESULTS</div><h2>{tr(locale,"Resultados Team por cronograma","Team results by schedule")}</h2><p>{tr(locale,"Los rubbers aparecen en el orden real del cronograma global y actualizan automáticamente la serie y los standings.","Rubbers follow the global schedule order and automatically update encounter score and standings.")}</p></div><span>{completed.length}/{items.filter(item=>item.match.status!=="skipped").length}</span></div>{mutationError&&<div className="tpw-alert">{mutationError}</div>}<div className="results-section"><h3>{tr(locale,"Pendientes","Pending")}</h3>{active.length?active.map((item,index)=>row(item,index===0)):<div className="empty-state">{tr(locale,"No quedan rubbers Team pendientes.","No pending Team rubbers.")}</div>}</div>{completed.length>0&&<details className="completed-results"><summary>{tr(locale,"Resultados Team cargados","Completed Team results")} · {completed.length}</summary>{completed.slice().sort((a,b)=>(b.match.scheduleStart??0)-(a.match.scheduleStart??0)).map(item=>row(item))}</details>}</article></section>;
+  return <section className="tpw-stack team-global-results"><article className="panel"><div className="panel-title"><div><div className="eyebrow">TEAM RESULTS</div><h2>{tr(locale,"Resultados Team por cronograma","Team results by schedule")}</h2><p>{tr(locale,"Los rubbers aparecen en el orden real del cronograma global y actualizan automáticamente la serie y los standings.","Rubbers follow the global schedule order and automatically update encounter score and standings.")}</p></div><span>{completed.length}/{items.filter(item=>item.match.status!=="skipped").length}</span></div><AdminActionNotice locale={locale} busy={Boolean(busy)} error={mutationError} notice={""}/><div className="results-section"><h3>{tr(locale,"Pendientes","Pending")}</h3>{active.length?active.map((item,index)=>row(item,index===0)):<div className="empty-state">{tr(locale,"No quedan rubbers Team pendientes.","No pending Team rubbers.")}</div>}</div>{completed.length>0&&<details className="completed-results"><summary>{tr(locale,"Resultados Team cargados","Completed Team results")} · {completed.length}</summary>{completed.slice().sort((a,b)=>(b.match.scheduleStart??0)-(a.match.scheduleStart??0)).map(item=>row(item))}</details>}</article></section>;
 }
 
 

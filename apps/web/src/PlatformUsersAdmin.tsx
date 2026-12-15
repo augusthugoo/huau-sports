@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
@@ -61,6 +62,7 @@ export function PlatformUsersAdmin({ locale }: { locale: Locale }) {
   const [confirmEmail, setConfirmEmail] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [resultMessage, setResultMessage] = useState("");
+  const [resultPartial,setResultPartial]=useState(false);
 
   const load = useCallback(async (reset: boolean, q: string, cursor?: string | null) => {
     setLoading(true);
@@ -134,6 +136,7 @@ export function PlatformUsersAdmin({ locale }: { locale: Locale }) {
       setSelected(null);
       setImpact(null);
       setConfirmEmail("");
+      setResultPartial(!result.complete);
       setResultMessage(
         result.complete
           ? copy(
@@ -211,7 +214,7 @@ export function PlatformUsersAdmin({ locale }: { locale: Locale }) {
           )}
         </form>
 
-        {error && <p className="error">{error}</p>}
+        <AdminActionNotice locale={locale} busy={Boolean(deleting || impactLoading)} error={error} notice={resultPartial?"":resultMessage} warning={resultPartial?resultMessage:""}/>
         {resultMessage && <p className="platform-user-success">{resultMessage}</p>}
 
         <div className="platform-user-rows">

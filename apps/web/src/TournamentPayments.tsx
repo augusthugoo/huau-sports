@@ -189,7 +189,7 @@ export function MyTournamentPayments({ locale }: { locale: Locale }) {
 
   return <section className="payments-user-section">
     <div className="section-heading"><div><div className="eyebrow">PAYMENTS</div><h1>{tr(locale, "Mis pagos", "My payments")}</h1><p>{tr(locale, "Un pago puede cubrir varias categorías del mismo torneo.", "One payment can cover several categories in the same tournament.")}</p></div></div>
-    {error && <div className="error-box">{error}</div>}{notice && <div className="notice-box">{notice}</div>}
+    <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice}/>
     {active.map((order) => <article className="panel payment-order-card" key={order.id}>
       <div className="payment-order-head"><div><div className="eyebrow">{order.tournamentName}</div><h2>{money(order.totalAmountMinor, order.currency)}</h2><p>{order.items.length} {tr(locale, "concepto(s)", "item(s)")}{order.dueAt ? ` · ${tr(locale, "vence", "due")} ${dateTime(order.dueAt)}` : ""}</p></div><StatusPill status={order.status} locale={locale}/></div>
       <details className="payment-order-detail"><summary>{tr(locale, "Ver detalle", "View details")} · {order.items.length} {tr(locale, "categoría(s)", "category(ies)")}</summary><OrderBreakdown order={order}/></details>

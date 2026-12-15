@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Locale } from "./i18n";
 
@@ -114,7 +115,7 @@ export function OnlineGroupingPanel({ tournamentId, registrations, locale, onCha
         {action === "create_team" ? <label><span>{tr(locale, "Nombre del equipo", "Team name")}</span><input value={teamName} onChange={(e: {target:{value:string}}) => setTeamName(e.target.value)} maxLength={90} placeholder={tr(locale, "Nombre del equipo", "Team name")}/></label> : <label><span>{tr(locale, "Seleccionar jugador o equipo", "Select player or team")}</span><select value={targetId} onChange={(e: {target:{value:string}}) => setTargetId(e.target.value)}><option value="">{tr(locale, "Elegí una opción", "Choose an option")}</option>{candidates.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
         <button type="button" className="light small" disabled={busy || !model || (action === "create_team" ? teamName.trim().length < 2 : !targetId)} onClick={() => void submit()}>{busy ? "…" : tr(locale, "Confirmar armado", "Confirm grouping")}</button>
       </>}
-      {error && <p className="registration-alert">{error}</p>}{message && <p className="muted">{message}</p>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={message}/>
     </div>}
   </section>;
 }

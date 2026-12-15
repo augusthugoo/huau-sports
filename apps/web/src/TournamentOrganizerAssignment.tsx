@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
@@ -109,8 +110,7 @@ export function TournamentOrganizerAssignment({ tournamentId, locale }: { tourna
           <div className="h3-operator-actions"><button type="button" disabled={busy} onClick={() => void toggleDay()}>{assignment.dayEnabled === 1 ? tr(locale, "Deshabilitar jornada", "Disable day") : tr(locale, "Habilitar jornada", "Enable day")}</button></div>
         </>}
       </>}
-      {error && <p role="alert" className="h3-error">{error}</p>}
-      {notice && <p role="status" className="h3-notice">{notice}</p>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice}/>
     </div>
   </details>;
 }

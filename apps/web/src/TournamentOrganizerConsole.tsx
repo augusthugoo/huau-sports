@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { AdminActionNotice } from "./AdminActionNotice";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
 import { TournamentOrganizerDay } from "./TournamentOrganizerDay";
@@ -41,8 +42,8 @@ export const canMarkOrganizerPaid = (order: Pick<Order, "status" | "totalAmountM
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { "content-type": "application/json", ...init?.headers } });
-  const result = await response.json() as T & { code?: string };
-  if (!response.ok) throw new Error(result.code || `HTTP_${response.status}`);
+  const result = await response.json().catch(()=>null) as (T & { code?: string; ok?:boolean }) | null;
+  if (!response.ok || !result || result.ok===false) throw new Error(result?.code || `HTTP_${response.status}`);
   return result;
 }
 
@@ -61,7 +62,9 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
   const [listError, setListError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState("");
+  const mutationInFlight=useRef(false);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [courtesyId, setCourtesyId] = useState("");
@@ -107,10 +110,12 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
   }, [selected, section, loadRegistrations, loadPayments]);
 
   const mutate = async (key: string, url: string, payload: object) => {
-    setBusy(key); setNotice(""); setError("");
+    if (mutationInFlight.current) return;
+    mutationInFlight.current=true;setBusy(key); setNotice(""); setError(""); setWarning("");
     try {
-      await request(url, { method: "POST", body: JSON.stringify(payload) });
-      setNotice(tr(locale, "Cambio registrado correctamente.", "Change recorded successfully."));
+      const result=await request<{ok?:boolean;paymentSyncPending?:boolean}>(url, { method: "POST", body: JSON.stringify(payload) });
+      if (result.paymentSyncPending) setWarning(tr(locale,"Cambio guardado; cobro pendiente de reconciliar. Avisá a administración.","Change saved; payment reconciliation pending. Contact administration."));
+      else setNotice(tr(locale, "Cambio registrado correctamente.", "Change recorded successfully."));
       setCourtesyId(""); setCourtesyReason(""); setManualOrderId(""); setManualNote(""); setReviewId(""); setReviewNote("");
       // Never run the expensive administrative sync; reload only the currently viewed resources.
       if (section === "payments") await loadPayments();
@@ -119,7 +124,7 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
       if (section === "registrations") setPayments(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "ORGANIZER_OPERATION_FAILED");
-    } finally { setBusy(""); }
+    } finally { mutationInFlight.current=false;setBusy(""); }
   };
 
   const activeRegistrations = useMemo(() => {
@@ -154,12 +159,11 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
     <button className="section-back" onClick={() => go("/organizer")}>← {tr(locale, "Mis torneos", "My tournaments")}</button>
     <section className="dashboard-head organizer-heading"><div><div className="eyebrow">HUAU / {selected.organizationName}</div><h1>{selected.name}</h1><p>{date(selected.startAt, locale)} · {selected.status.replaceAll("_", " ")}</p></div><a href={`/tournaments/${encodeURIComponent(selected.slug)}`} target="_blank" rel="noreferrer" className="ghost organizer-public-link">{tr(locale, "Ver página pública", "View public page")}</a></section>
     <div className="admin-module-strip" role="tablist" aria-label={tr(locale, "Secciones del organizador", "Organizer sections")}>
-      {(["registrations", "payments", "published", ...(selected.canOperateDay ? ["day" as const] : [])] as const).map((tab) => <button type="button" role="tab" aria-selected={section === tab} className={section === tab ? "active" : ""} key={tab} onClick={() => { setSection(tab); setError(""); setNotice(""); }}>
+      {(["registrations", "payments", "published", ...(selected.canOperateDay ? ["day" as const] : [])] as const).map((tab) => <button type="button" role="tab" aria-selected={section === tab} className={section === tab ? "active" : ""} key={tab} onClick={() => { setSection(tab); setError(""); setNotice(""); setWarning(""); }}>
         {tab === "registrations" ? tr(locale, "Inscripciones", "Registrations") : tab === "payments" ? tr(locale, "Pagos y comprobantes", "Payments & proofs") : tab === "published" ? tr(locale, "Información publicada", "Published information") : tr(locale, "Día de torneo", "Tournament day")}
       </button>)}
     </div>
-    {notice && <p className="notice-box" role="status">{notice}</p>}
-    {error && <p className="h3-error" role="alert">{error}</p>}
+    <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} warning={warning} onDismiss={()=>{setError("");setNotice("");setWarning("");}}/>
     {section === "registrations" && <section className="organizer-stack">
       <div className="organizer-section-head"><div><h2>{tr(locale, "Inscripciones del torneo", "Tournament registrations")}</h2><p className="muted">{tr(locale, "Consulta por categoría; las cortesías quedan registradas con su motivo.", "Filter by category; courtesies are audited with a reason.")}</p></div><button className="ghost" disabled={!!busy} onClick={() => void loadRegistrations()}>{tr(locale, "Actualizar", "Refresh")}</button></div>
       <div className="organizer-filter-row"><label>{tr(locale, "Buscar", "Search")}<input type="search" placeholder={tr(locale, "Nombre o email…", "Name or email…")} value={search} onChange={(e) => setSearch(e.target.value)}/></label><label>{tr(locale, "Categoría", "Category")}<select value={category} onChange={(e) => setCategory(e.target.value)}><option value="all">{tr(locale, "Todas", "All")}</option>{categories.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select></label></div>

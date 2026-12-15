@@ -1,3 +1,4 @@
+import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
@@ -159,6 +160,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [warning, setWarning] = useState("");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "current" | "pending" | "history">("all");
   const [showCreate, setShowCreate] = useState(false);
@@ -259,11 +261,11 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
   const act = async (key: string, fn: () => Promise<unknown>, message = "", competitionChanged = false, syncPayments = true) => {
     if (actionInFlight.current) return false;
     actionInFlight.current = true;
-    setBusy(key); setError(""); setNotice("");
+    setBusy(key); setError(""); setNotice(""); setWarning("");
     try {
       const result = await fn();
       const paymentPending = result !== null && typeof result === "object" && "paymentSyncPending" in result && result.paymentSyncPending === true;
-      if (paymentPending) setNotice(tr(locale,"Inscripción conservada. No se pudo reconciliar el cobro con seguridad. Revisá Pagos y usá Reconciliar cobros de esta persona.","Registration preserved. Payment could not be safely reconciled. Review Payments and use Reconcile this person's charges."));
+      if (paymentPending) setWarning(tr(locale,"Inscripción conservada. No se pudo reconciliar el cobro con seguridad. Revisá Pagos y usá Reconciliar cobros de esta persona.","Registration preserved. Payment could not be safely reconciled. Review Payments and use Reconcile this person's charges."));
       else if (message) setNotice(message);
       scheduleRefresh(competitionChanged,syncPayments);
       return true;
@@ -404,7 +406,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
 
   return <section className="participant-admin">
     <article className="panel participant-admin-hero">
-      <div className="participant-admin-title"><div><div className="eyebrow">TOURNAMENT PEOPLE</div><h2>{tr(locale, "Participantes", "Participants")}</h2><p className="muted">{tr(locale, "Una sola vista por persona. Inscripción, armado competitivo y pago siguen siendo estados separados, pero ya no tenés que perseguir al jugador por tres pestañas.", "One person-centric view. Registration, competition setup and payment remain separate states without making you chase a player across three tabs.")}</p></div><div className="form-actions">{manualRefreshOnly && <button className="ghost small" disabled={busy !== ""} onClick={() => void load(false)}>{tr(locale, "Actualizar inscripciones", "Refresh registrations")}</button>}<button className="ghost small" disabled={!publicUrl} onClick={() => { if (publicUrl) void navigator.clipboard.writeText(`${window.location.origin}${publicUrl}`); }}>{tr(locale, "Copiar link de inscripción", "Copy registration link")}</button><button className="ghost small" onClick={openPayments}>{tr(locale, "Abrir bandeja de Pagos", "Open Payments queue")}</button><button className="light small" onClick={() => setShowCreate((value) => !value)}>{showCreate ? tr(locale, "Cerrar alta", "Close form") : tr(locale, "+ Agregar participante", "+ Add participant")}</button></div></div>
+      <div className="participant-admin-title"><div><div className="eyebrow">TOURNAMENT PEOPLE</div><h2>{tr(locale, "Participantes", "Participants")}</h2><p className="muted">{tr(locale, "Una sola vista por persona. Inscripción, armado competitivo y pago siguen siendo estados separados, pero ya no tenés que perseguir al jugador por tres pestañas.", "One person-centric view. Registration, competition setup and payment remain separate states without making you chase a player across three tabs.")}</p></div><div className="form-actions">{manualRefreshOnly && <button className="ghost small" disabled={busy !== ""} onClick={() => void load(false)}>{tr(locale, "Actualizar inscripciones", "Refresh registrations")}</button>}<button className="ghost small" disabled={!publicUrl} onClick={() => { if (publicUrl) void navigator.clipboard.writeText(`${window.location.origin}${publicUrl}`).then(()=>showActionNotice(locale,"success",tr(locale,"Enlace copiado.","Link copied."))).catch(()=>showActionNotice(locale,"error",tr(locale,"No se pudo copiar el enlace.","Could not copy the link."))); }}>{tr(locale, "Copiar link de inscripción", "Copy registration link")}</button><button className="ghost small" onClick={openPayments}>{tr(locale, "Abrir bandeja de Pagos", "Open Payments queue")}</button><button className="light small" onClick={() => setShowCreate((value) => !value)}>{showCreate ? tr(locale, "Cerrar alta", "Close form") : tr(locale, "+ Agregar participante", "+ Add participant")}</button></div></div>
       {showCreate && <form className="participant-create-form" onSubmit={createManual}>
         <div className="participant-form-grid four"><ParticipantField name="firstName" label={tr(locale,"Nombre","First name")} required/><ParticipantField name="lastName" label={tr(locale,"Apellido","Last name")} required/><ParticipantField name="manualAge" label={tr(locale,"Edad al torneo","Age at event")} type="number" step="1" required/><ParticipantField name="contact" label={tr(locale, "Contacto (opcional)", "Contact (optional)")}/><ParticipantSelect name="sportGender" label={tr(locale, "Género deportivo", "Sport gender")} value="unspecified" options={[["unspecified",tr(locale,"Sin especificar","Unspecified")],["male",tr(locale,"Masculino","Male")],["female",tr(locale,"Femenino","Female")]]}/></div>
         <div className="participant-form-grid three"><ParticipantField name="manualDuprId" label="DUPR ID (opcional / optional)"/><ParticipantField name="duprSingles" label="DUPR Singles" type="number" step="0.01"/><ParticipantField name="duprDoubles" label="DUPR Doubles" type="number" step="0.01"/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")}/></div>
@@ -414,9 +416,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       </form>}
     </article>
 
-    {(busy || error || notice) && <div role={error ? "alert" : "status"} aria-live={error ? "assertive" : "polite"} style={{position:"fixed",top:"max(12px, env(safe-area-inset-top))",right:12,left:12,maxWidth:520,marginLeft:"auto",zIndex:1000,pointerEvents:"none"}}>
-      <div className={error ? "registration-alert" : "notice-box"} style={{pointerEvents:"auto",boxShadow:"0 6px 24px #0003",padding:12,display:"flex",alignItems:"center",gap:12}}><span style={{flex:1}}>{busy ? tr(locale,"Procesando…","Processing…") : error || notice}</span>{!busy && <button type="button" className="ghost small" onClick={()=>{setError("");setNotice("");}} aria-label={tr(locale,"Cerrar aviso","Dismiss notice")}>×</button>}</div>
-    </div>}
+    <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} warning={warning} onDismiss={()=>{setError("");setNotice("");setWarning("");}}/>
 
     <div className="participant-kpis"><button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}><strong>{counts.all}</strong><span>{tr(locale,"Todos","All")}</span></button><button className={filter === "current" ? "active" : ""} onClick={() => setFilter("current")}><strong>{counts.current}</strong><span>{tr(locale,"Vigentes","Current")}</span></button><button className={filter === "pending" ? "active" : ""} onClick={() => setFilter("pending")}><strong>{counts.pending}</strong><span>{tr(locale,"En proceso","In progress")}</span></button><button className={filter === "history" ? "active" : ""} onClick={() => setFilter("history")}><strong>{counts.history}</strong><span>{tr(locale,"Historial","History")}</span></button></div>
     <div className="participant-toolbar"><input value={query} onChange={(event: { target: { value: string } }) => setQuery(event.target.value)} placeholder={tr(locale,"Buscar por nombre, email, club o categoría…","Search name, email, club or category…")}/><span>{filtered.length} / {participants.length}</span></div>

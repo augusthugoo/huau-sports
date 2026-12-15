@@ -1,3 +1,4 @@
+import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
 import { hasDuprId, isDuprNR, tournamentDuprViolation } from "./CategoryDuprPolicy";
 import { DuprRatingField } from "./DuprRatingField";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -693,8 +694,7 @@ export function PublicTournamentRegistration({ slug, locale, go, authenticated =
         </div>
       </section>
 
-      {notice && <div className="registration-notice">{notice}</div>}
-      {error && <div className="registration-alert">{error}</div>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice}/>
       <div className="public-v3-context-notes">
         {data.eligibilityPolicy.duprRequired && <div className="registration-limit-note">{tr(locale, `DUPR ${data.eligibilityPolicy.duprMax == null ? "requerido" : `máximo ${data.eligibilityPolicy.duprMax.toFixed(3)}`}${data.eligibilityPolicy.duprAsOfDate ? ` · referencia ${data.eligibilityPolicy.duprAsOfDate}` : ""}${data.viewer.wildCard ? " · Wild Card autorizada" : ""}`, `DUPR ${data.eligibilityPolicy.duprMax == null ? "required" : `max ${data.eligibilityPolicy.duprMax.toFixed(3)}`}${data.eligibilityPolicy.duprAsOfDate ? ` · as of ${data.eligibilityPolicy.duprAsOfDate}` : ""}${data.viewer.wildCard ? " · Wild Card authorized" : ""}`)}</div>}
         {data.viewer.authenticated && data.maxCategoriesPerPlayer !== null && <div className="registration-limit-note">{tr(locale, `Categorías: ${data.activeCategoryCount + selected.length}/${data.maxCategoriesPerPlayer}`, `Categories: ${data.activeCategoryCount + selected.length}/${data.maxCategoriesPerPlayer}`)}</div>}
@@ -1204,14 +1204,14 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
 
   const saveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); setBusy("profile"); const form = new FormData(event.currentTarget);
-    try { await api("/api/me/profile", { method: "PUT", body: JSON.stringify({ phone: form.get("phone") || null, birthDate: form.get("birthDate") || null, sportGender: form.get("sportGender"), duprId: String(form.get("duprId")||"").trim()||null, duprSingles: String(form.get("duprSingles")||"").trim()?Number(form.get("duprSingles")):null, duprDoubles: String(form.get("duprDoubles")||"").trim()?Number(form.get("duprDoubles")):null }) }); setProfileNeeded(false); await Promise.all([load(), onProfileSaved?.() ?? Promise.resolve()]); }
+    try { await api("/api/me/profile", { method: "PUT", body: JSON.stringify({ phone: form.get("phone") || null, birthDate: form.get("birthDate") || null, sportGender: form.get("sportGender"), duprId: String(form.get("duprId")||"").trim()||null, duprSingles: String(form.get("duprSingles")||"").trim()?Number(form.get("duprSingles")):null, duprDoubles: String(form.get("duprDoubles")||"").trim()?Number(form.get("duprDoubles")):null }) }); setProfileNeeded(false); showActionNotice(locale,"success",tr(locale,"Perfil guardado.","Profile saved.")); await Promise.all([load(), onProfileSaved?.() ?? Promise.resolve()]); }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "PROFILE_UPDATE_FAILED")); }
     finally { setBusy(""); }
   };
 
   const respond = async (id: string, response: "accept" | "decline") => {
     setBusy(id); setError("");
-    try { await api(`/api/registration-match-invitations/${id}/respond`, { method: "POST", body: JSON.stringify({ response }) }); setProfileNeeded(false); await load(); }
+    try { await api(`/api/registration-match-invitations/${id}/respond`, { method: "POST", body: JSON.stringify({ response }) }); setProfileNeeded(false); showActionNotice(locale,"success",tr(locale,"Respuesta registrada.","Response recorded.")); await load(); }
     catch (e) { const code = e instanceof RegistrationError ? e.code : "INVITATION_FAILED"; setError(codeCopy(locale, code)); if (["PROFILE_REQUIRED", "BIRTH_DATE_REQUIRED", "SPORT_GENDER_REQUIRED"].includes(code)) setProfileNeeded(true); }
     finally { setBusy(""); }
   };
@@ -1223,7 +1223,8 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
     setBusy(id);
     try {
       const result = await api<{ ok: true; cancellationRequested?: boolean }>(`/api/tournament-registrations/${id}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
-      if (result.cancellationRequested) window.alert(tr(locale, "Solicitud enviada. El organizador debe resolver la cancelación y, si corresponde, la devolución.", "Request sent. The organizer must review the cancellation and any applicable refund."));
+      if (result.cancellationRequested) showActionNotice(locale,"warning",tr(locale, "Solicitud enviada. El organizador debe resolver la cancelación y, si corresponde, la devolución.", "Request sent. The organizer must review the cancellation and any applicable refund."));
+      else showActionNotice(locale,"success",tr(locale,"Inscripción cancelada.","Registration cancelled."));
       await load();
     }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "CANCEL_FAILED")); }
@@ -1236,7 +1237,8 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
     setBusy(`cancel-all-${tournamentId}`);
     try {
       const result = await api<{ ok: true; total: number; cancelledNow: number; requestsCreated: number; requestsAlreadyPending: number }>(`/api/tournaments/${tournamentId}/registrations/cancel-all`, { method: "POST", body: JSON.stringify({ reason }) });
-      if (result.requestsCreated + result.requestsAlreadyPending > 0) window.alert(tr(locale, `Se cancelaron ${result.cancelledNow} inscripción(es) sin saldo y ${result.requestsCreated + result.requestsAlreadyPending} quedaron solicitadas para revisión del organizador.`, `${result.cancelledNow} unpaid registration(s) were cancelled and ${result.requestsCreated + result.requestsAlreadyPending} were sent for organizer review.`));
+      if (result.requestsCreated + result.requestsAlreadyPending > 0) showActionNotice(locale,"warning",tr(locale, `Se cancelaron ${result.cancelledNow} inscripción(es) sin saldo y ${result.requestsCreated + result.requestsAlreadyPending} quedaron solicitadas para revisión del organizador.`, `${result.cancelledNow} unpaid registration(s) were cancelled and ${result.requestsCreated + result.requestsAlreadyPending} were sent for organizer review.`));
+      else showActionNotice(locale,"success",tr(locale,"Inscripciones canceladas.","Registrations cancelled."));
       await load();
     }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "CANCEL_FAILED")); }
@@ -1247,7 +1249,7 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
     const message = registration.entryType === "pair" ? tr(locale, "¿Desvincular esta pareja? Ambos seguirán inscriptos y quedarán libres para buscar otra pareja.", "Unlink this pair? Both players remain registered and become free again.") : registration.groupingState === "captain" ? tr(locale, "¿Disolver el equipo? Los integrantes seguirán inscriptos y quedarán libres.", "Dissolve this team? Members remain registered and become free.") : tr(locale, "¿Salir del equipo? Tu inscripción seguirá activa y quedarás libre.", "Leave the team? Your registration stays active and you become free.");
     if (!window.confirm(message)) return;
     setBusy(`leave-${registration.id}`);
-    try { await api(`/api/tournament-registrations/${registration.id}/leave-group`, { method: "POST", body: "{}" }); await load(); }
+    try { await api(`/api/tournament-registrations/${registration.id}/leave-group`, { method: "POST", body: "{}" }); showActionNotice(locale,"success",tr(locale,"Vínculo actualizado.","Grouping updated.")); await load(); }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "LEAVE_FAILED")); }
     finally { setBusy(""); }
   };
@@ -1262,14 +1264,14 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
 
   const invite = async (registrationId: string, targetRegistrationId: string) => {
     setBusy(`invite-${targetRegistrationId}`);
-    try { await api(`/api/tournament-registrations/${registrationId}/match-invitations`, { method: "POST", body: JSON.stringify({ targetRegistrationId }) }); const result = await api<{ candidates: Candidate[] }>(`/api/tournament-registrations/${registrationId}/candidates`); setCandidates((current) => ({ ...current, [registrationId]: result.candidates })); await load(); }
+    try { await api(`/api/tournament-registrations/${registrationId}/match-invitations`, { method: "POST", body: JSON.stringify({ targetRegistrationId }) }); showActionNotice(locale,"success",tr(locale,"Invitación enviada.","Invitation sent.")); const result = await api<{ candidates: Candidate[] }>(`/api/tournament-registrations/${registrationId}/candidates`); setCandidates((current) => ({ ...current, [registrationId]: result.candidates })); await load(); }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "INVITATION_FAILED")); }
     finally { setBusy(""); }
   };
 
   const cancelInvite = async (registrationId: string, invitationId: string) => {
     setBusy(`cancel-invite-${invitationId}`);
-    try { await api(`/api/registration-match-invitations/${invitationId}`, { method: "DELETE" }); await load(); if (candidates[registrationId]) { const result = await api<{ candidates: Candidate[] }>(`/api/tournament-registrations/${registrationId}/candidates`); setCandidates((current) => ({ ...current, [registrationId]: result.candidates })); } }
+    try { await api(`/api/registration-match-invitations/${invitationId}`, { method: "DELETE" }); showActionNotice(locale,"success",tr(locale,"Invitación cancelada.","Invitation cancelled.")); await load(); if (candidates[registrationId]) { const result = await api<{ candidates: Candidate[] }>(`/api/tournament-registrations/${registrationId}/candidates`); setCandidates((current) => ({ ...current, [registrationId]: result.candidates })); } }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "INVITATION_FAILED")); }
     finally { setBusy(""); }
   };
@@ -1277,7 +1279,7 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
   const createTeam = async (registrationId: string) => {
     if (!teamName.trim()) { setError(tr(locale, "Poné un nombre para el equipo.", "Enter a team name.")); return; }
     setBusy(`team-${registrationId}`);
-    try { await api(`/api/tournament-registrations/${registrationId}/team`, { method: "POST", body: JSON.stringify({ teamName, paymentMode: teamPaymentMode }) }); setTeamBuilderId(""); setTeamName(""); setTeamPaymentMode("individual"); await load(); }
+    try { await api(`/api/tournament-registrations/${registrationId}/team`, { method: "POST", body: JSON.stringify({ teamName, paymentMode: teamPaymentMode }) }); setTeamBuilderId(""); setTeamName(""); setTeamPaymentMode("individual"); showActionNotice(locale,"success",tr(locale,"Equipo creado.","Team created.")); await load(); }
     catch (e) { setError(codeCopy(locale, e instanceof RegistrationError ? e.code : "TEAM_CREATE_FAILED")); }
     finally { setBusy(""); }
   };
@@ -1313,7 +1315,7 @@ export function MyTournamentRegistrations({ locale, go, onProfileSaved }: { loca
   return (
     <main className="dashboard my-registrations-page my-registrations-page-v3">
       <section className="dashboard-head"><div><h1>{tr(locale, "Mis inscripciones", "My registrations")}</h1><p className="muted">{tr(locale, "Tus torneos, categorías, pagos y vínculos en un mismo lugar.", "Your tournaments, categories, payments and pairings in one place.")}</p></div></section>
-      {error && <div className="registration-alert">{error}</div>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/>
       {(profileNeeded || invitationNeedsMissingProfile) && <EligibilityProfileCard locale={locale} profile={data?.profile ?? null} busy={busy === "profile"} onSave={saveProfile} compact />}
 
       {data?.invitations.length ? <section className="panel"><div className="panel-title"><div><h2>{tr(locale, "Invitaciones pendientes", "Pending invitations")}</h2><p className="muted">{tr(locale, "Aceptar vincula tu inscripción existente; no crea una inscripción nueva.", "Accepting links your existing registration; it does not create a new one.")}</p></div><span>{data.invitations.length}</span></div><div className="registration-list">{data.invitations.map((invitation) => <article className="registration-row" key={invitation.id}><div><span className="pill">{invitation.kind}</span><strong>{invitation.kind === "pair" ? tr(locale, `${invitation.inviterName} quiere formar pareja contigo`, `${invitation.inviterName} wants to pair with you`) : tr(locale, `${invitation.inviterName} te invita a ${invitation.teamName || "su equipo"}`, `${invitation.inviterName} invites you to ${invitation.teamName || "their team"}`)}</strong><small>{invitation.tournamentName} · {invitation.categoryName}</small></div><div className="form-actions"><button className="ghost small" disabled={busy === invitation.id} onClick={() => void respond(invitation.id, "decline")}>{tr(locale, "Rechazar", "Decline")}</button><button className="light small" disabled={busy === invitation.id} onClick={() => void respond(invitation.id, "accept")}>{tr(locale, "Aceptar", "Accept")}</button></div></article>)}</div></section> : null}
@@ -1394,7 +1396,7 @@ export function TournamentRegistrationAdmin({ tournamentId, locale }: { tourname
   const pending = data?.registrations.filter((registration) => !["confirmed", "cancelled", "rejected"].includes(registration.status)) ?? [];
   const history = data?.registrations.filter((registration) => ["cancelled", "rejected"].includes(registration.status)) ?? [];
 
-  return <section className="tpw-stack"><article className="panel"><div className="panel-title"><div><div className="eyebrow">ONLINE REGISTRATION</div><h2>{tr(locale, "Inscripciones del torneo", "Tournament registrations")}</h2><p>{tr(locale, "La operación vigente queda separada del historial. Cancelaciones y rechazos se conservan sin mezclarse con los jugadores efectivos.", "Current operations are separated from history. Cancellations and rejections are preserved without mixing with effective players.")}</p></div><button className="ghost small" onClick={() => void copyLink()}>{tr(locale, "Copiar link público", "Copy public link")}</button></div>{error && <div className="registration-alert">{error}</div>}</article>
+  return <section className="tpw-stack"><article className="panel"><div className="panel-title"><div><div className="eyebrow">ONLINE REGISTRATION</div><h2>{tr(locale, "Inscripciones del torneo", "Tournament registrations")}</h2><p>{tr(locale, "La operación vigente queda separada del historial. Cancelaciones y rechazos se conservan sin mezclarse con los jugadores efectivos.", "Current operations are separated from history. Cancellations and rejections are preserved without mixing with effective players.")}</p></div><button className="ghost small" onClick={() => void copyLink()}>{tr(locale, "Copiar link público", "Copy public link")}</button></div><AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/></article>
     <article className="panel registration-admin-section"><div className="panel-title"><div><h2>{tr(locale, "Jugadores efectivos", "Effective players")}</h2><p className="muted">{tr(locale, "Inscripciones confirmadas que forman parte de la operación actual del torneo.", "Confirmed registrations that are part of current tournament operations.")}</p></div><span>{active.length}</span></div><AdminRegistrationTable rows={active} locale={locale} busy={busy} allowActions promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge}/></article>
     <article className="panel registration-admin-section"><div className="panel-title"><div><h2>{tr(locale, "En proceso", "In progress")}</h2><p className="muted">{tr(locale, "Pago pendiente, búsqueda de pareja/equipo o lista de espera. Requieren seguimiento pero todavía no son bajas.", "Awaiting payment, pairing/team formation, or waitlist. They need follow-up but are not cancellations.")}</p></div><span>{pending.length}</span></div><AdminRegistrationTable rows={pending} locale={locale} busy={busy} allowActions promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge}/></article>
     <article className="panel registration-admin-section registration-history-panel"><div className="panel-title"><div><h2>{tr(locale, "Cancelaciones e historial", "Cancellations & history")}</h2><p className="muted">{tr(locale, "Historial no operativo. Se conserva para auditoría y para que Phase 7 pueda asociar solicitudes de cancelación y reembolsos sin perder trazabilidad.", "Non-operational history. It is preserved for audit and so Phase 7 can attach cancellation requests and refunds without losing traceability.")}</p></div><span>{history.length}</span></div><AdminRegistrationTable rows={history} locale={locale} busy={busy} allowActions={false} promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge}/></article>

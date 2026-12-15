@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import type { Locale } from "./i18n";
@@ -289,11 +290,12 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
   const [metricsBusy, setMetricsBusy] = useState(false);
   const [leadsBusy, setLeadsBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [messageKind,setMessageKind]=useState<"error"|"success">("success");
   const [version, setVersion] = useState(0);
 
   const load = useCallback(async () => {
     try { setData(await jsonApi<LandingAdminData>("/api/platform/landing")); }
-    catch (error) { setMessage(error instanceof Error ? error.message : "LANDING_ADMIN_LOAD_FAILED"); }
+    catch (error) { setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_ADMIN_LOAD_FAILED"); }
   }, []);
 
   useEffect(() => { void load(); }, [load]);
@@ -311,9 +313,9 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
         body: JSON.stringify({ players, matches }),
       });
       await load();
-      setMessage(tr(locale, "Contadores públicos actualizados.", "Public counters updated."));
+      setMessageKind("success");setMessage(tr(locale, "Contadores públicos actualizados.", "Public counters updated."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_METRICS_SAVE_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_METRICS_SAVE_FAILED");
     } finally {
       setMetricsBusy(false);
     }
@@ -330,8 +332,8 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
       if (!response.ok) throw new Error(payload.code || `HTTP_${response.status}`);
       setVersion((current) => current + 1);
       await load();
-      setMessage(tr(locale, `Imagen ${slot} actualizada.`, `Image ${slot} updated.`));
-    } catch (error) { setMessage(error instanceof Error ? error.message : "HERO_UPLOAD_FAILED"); }
+      setMessageKind("success");setMessage(tr(locale, `Imagen ${slot} actualizada.`, `Image ${slot} updated.`));
+    } catch (error) { setMessageKind("error");setMessage(error instanceof Error ? error.message : "HERO_UPLOAD_FAILED"); }
     finally { input.value = ""; setBusy(0); }
   };
 
@@ -341,8 +343,8 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
       await jsonApi(`/api/platform/landing/hero/${slot}`, { method: "DELETE", body: "{}" });
       setVersion((current) => current + 1);
       await load();
-      setMessage(tr(locale, `Imagen ${slot} eliminada.`, `Image ${slot} removed.`));
-    } catch (error) { setMessage(error instanceof Error ? error.message : "HERO_DELETE_FAILED"); }
+      setMessageKind("success");setMessage(tr(locale, `Imagen ${slot} eliminada.`, `Image ${slot} removed.`));
+    } catch (error) { setMessageKind("error");setMessage(error instanceof Error ? error.message : "HERO_DELETE_FAILED"); }
     finally { setBusy(0); }
   };
 
@@ -357,9 +359,9 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
         body: JSON.stringify({ whatsapp: String(form.get("supportWhatsapp") || "").trim() }),
       });
       await load();
-      setMessage(tr(locale, "WhatsApp de soporte actualizado.", "Support WhatsApp updated."));
+      setMessageKind("success");setMessage(tr(locale, "WhatsApp de soporte actualizado.", "Support WhatsApp updated."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "SUPPORT_WHATSAPP_SAVE_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "SUPPORT_WHATSAPP_SAVE_FAILED");
     } finally {
       setSupportBusy(false);
     }
@@ -373,9 +375,9 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
     try {
       await jsonApi("/api/platform/landing/leads", { method: "DELETE", body: "{}" });
       await load();
-      setMessage(tr(locale, "Consultas eliminadas.", "Inquiries deleted."));
+      setMessageKind("success");setMessage(tr(locale, "Consultas eliminadas.", "Inquiries deleted."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_LEADS_DELETE_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_LEADS_DELETE_FAILED");
     } finally {
       setLeadsBusy(false);
     }
@@ -459,7 +461,7 @@ export function LandingAdminPanel({ locale }: { locale: Locale }) {
         </div>
       </div>
       {!data ? <div className="empty-state">{tr(locale, "Cargando…", "Loading…")}</div> : !data.contactStorageReady ? <div className="empty-state">{tr(locale, "Aplicá la migración 0013 para activar el formulario de contacto.", "Apply migration 0013 to activate contact storage.")}</div> : data.leads.length ? <div className="landing-leads-list">{data.leads.map((lead) => <article key={lead.id}><div><strong>{lead.organization}</strong><span>{lead.name} · {lead.email}{lead.phone ? ` · ${lead.phone}` : ""}</span></div><span className="pill">{lead.organizationType}</span><p>{lead.message}</p><small>{new Intl.DateTimeFormat(locale === "es" ? "es-UY" : "en-US", { dateStyle: "medium", timeStyle: "short" }).format(new Date(lead.createdAt))}</small></article>)}</div> : <div className="empty-state">{tr(locale, "Todavía no hay consultas.", "No inquiries yet.")}</div>}
-      {message && <p className="muted">{message}</p>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy || supportBusy || metricsBusy || leadsBusy)} error={messageKind==="error"?message:""} notice={messageKind==="success"?message:""}/>
     </section>
   );
 }

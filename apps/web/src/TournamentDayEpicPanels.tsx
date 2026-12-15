@@ -1,3 +1,4 @@
+import { showActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { actualTeamPlayerIds } from "./TeamResultParticipants";
 import { useEffect, useRef, useState } from "react";
@@ -401,7 +402,7 @@ export function EpicFormatStudio({
         .map((criterion) => Number(data.get(`standardCriterionOrder:${criterion.id}`) ?? 0))
         .filter((value) => value > 0);
       if (new Set(selectedOrders).size !== selectedOrders.length) {
-        window.alert(
+        showActionNotice(locale,"error",
           tr(
             locale,
             "Cada posición de desempate puede usarse una sola vez. Corregí los números repetidos.",
@@ -1638,7 +1639,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
       const startMinutes = scheduleClockMinutes(start);
       const endMinutes = scheduleClockMinutes(end);
       if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) {
-        window.alert(
+        showActionNotice(locale,"error",
           tr(
             locale,
             `Revisá la ventana operativa de ${day}: el fin debe ser posterior al inicio.`,
@@ -1654,7 +1655,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
       const groupDate = String(data.get(`groupDate:${id}`) ?? "");
       const finalDate = String(data.get(`finalDate:${id}`) ?? "");
       if (groupDate && finalDate && finalDate < groupDate) {
-        window.alert(tr(locale,`La fase final de ${category.name} no puede quedar antes que sus grupos.`,`The final phase for ${category.name} cannot be before its groups.`));
+        showActionNotice(locale,"error",tr(locale,`La fase final de ${category.name} no puede quedar antes que sus grupos.`,`The final phase for ${category.name} cannot be before its groups.`));
         return;
       }
       for (const [label, startKey, endKey] of [
@@ -1666,7 +1667,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
         const startMinutes = startValue ? scheduleClockMinutes(startValue) : null;
         const endMinutes = endValue ? scheduleClockMinutes(endValue) : null;
         if (startMinutes !== null && endMinutes !== null && endMinutes <= startMinutes) {
-          window.alert(tr(locale,`En ${category.name}, el fin de ${label} debe ser posterior al inicio.`,`For ${category.name}, the ${label} end must be after the start.`));
+          showActionNotice(locale,"error",tr(locale,`En ${category.name}, el fin de ${label} debe ser posterior al inicio.`,`For ${category.name}, the ${label} end must be after the start.`));
           return;
         }
       }
@@ -1674,7 +1675,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
         const minimum = Math.max(0, Number(data.get(`${phase}MinRest:${id}`) ?? 0));
         const preferred = Math.max(0, Number(data.get(`${phase}PreferredRest:${id}`) ?? minimum));
         if (preferred < minimum) {
-          window.alert(tr(locale,`En ${category.name}, el descanso objetivo no puede ser menor al mínimo.`,`For ${category.name}, target rest cannot be lower than minimum rest.`));
+          showActionNotice(locale,"error",tr(locale,`En ${category.name}, el descanso objetivo no puede ser menor al mínimo.`,`For ${category.name}, target rest cannot be lower than minimum rest.`));
           return;
         }
       }

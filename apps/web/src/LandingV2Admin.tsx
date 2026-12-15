@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useState } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import type { Locale } from "./i18n";
@@ -159,6 +160,7 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
   const [draft, setDraft] = useState<LandingV2EditableContent | null>(null);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
+  const [messageKind,setMessageKind]=useState<"error"|"success">("success");
 
   const load = useCallback(async () => {
     try {
@@ -166,7 +168,7 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
       setState(next);
       setDraft(next.draft.content);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_V2_ADMIN_LOAD_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_V2_ADMIN_LOAD_FAILED");
     }
   }, []);
 
@@ -183,11 +185,11 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
       setDraft(saved.draft.content);
       if (!silent) {
         await load();
-        setMessage(tr(locale, "Borrador guardado y traducciones actualizadas.", "Draft saved and translations updated."));
+        setMessageKind("success");setMessage(tr(locale, "Borrador guardado y traducciones actualizadas.", "Draft saved and translations updated."));
       }
       return true;
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_V2_DRAFT_SAVE_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_V2_DRAFT_SAVE_FAILED");
       return false;
     } finally {
       if (!silent) setBusy("");
@@ -214,9 +216,9 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
       if (!(await persistDraft(true))) return;
       await api("/api/platform/landing/v2/publish", { method: "POST", body: "{}" });
       await load();
-      setMessage(tr(locale, "Landing publicada.", "Landing published."));
+      setMessageKind("success");setMessage(tr(locale, "Landing publicada.", "Landing published."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_V2_PUBLISH_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_V2_PUBLISH_FAILED");
     } finally {
       setBusy("");
     }
@@ -229,9 +231,9 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
     try {
       await api("/api/platform/landing/v2/reset", { method: "POST", body: "{}" });
       await load();
-      setMessage(tr(locale, "Borrador descartado.", "Draft discarded."));
+      setMessageKind("success");setMessage(tr(locale, "Borrador descartado.", "Draft discarded."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_V2_RESET_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_V2_RESET_FAILED");
     } finally {
       setBusy("");
     }
@@ -253,9 +255,9 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
       const payload = await response.json() as { code?: string };
       if (!response.ok) throw new Error(payload.code || `HTTP_${response.status}`);
       await load();
-      setMessage(tr(locale, "Asset cargado al borrador. Publicá para hacerlo visible.", "Asset uploaded to the draft. Publish to make it live."));
+      setMessageKind("success");setMessage(tr(locale, "Asset cargado al borrador. Publicá para hacerlo visible.", "Asset uploaded to the draft. Publish to make it live."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_V2_ASSET_UPLOAD_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_V2_ASSET_UPLOAD_FAILED");
     } finally {
       input.value = "";
       setBusy("");
@@ -270,15 +272,15 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
       if (!(await persistDraft(true))) return;
       await api(`/api/platform/landing/v2/assets/${encodeURIComponent(id)}`, { method: "DELETE", body: "{}" });
       await load();
-      setMessage(tr(locale, "Asset restaurado al original en el borrador.", "Asset restored to the original in the draft."));
+      setMessageKind("success");setMessage(tr(locale, "Asset restaurado al original en el borrador.", "Asset restored to the original in the draft."));
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "LANDING_V2_ASSET_RESET_FAILED");
+      setMessageKind("error");setMessage(error instanceof Error ? error.message : "LANDING_V2_ASSET_RESET_FAILED");
     } finally {
       setBusy("");
     }
   };
 
-  if (!state || !draft) return <div className="lv2-admin-loading">{tr(locale, "Cargando CMS…", "Loading CMS…")}</div>;
+  if (!state || !draft) return <div className="lv2-admin-loading">{message || tr(locale, "Cargando CMS…", "Loading CMS…")}<AdminActionNotice locale={locale} busy={Boolean(busy)} error={messageKind==="error"?message:""} notice={messageKind==="success"?message:""}/></div>;
 
   const updateL10n = (path: string[], lang: string, value: string) => setDraft((current) => current ? setLocalized(current, path, lang, value) : current);
   const updateText = (path: string[], value: string) => setDraft((current) => current ? setText(current, path, value) : current);
@@ -387,7 +389,7 @@ export function LandingV2Admin({ locale }: { locale: Locale }) {
         <L10nField label="Description" value={draft.seo.description} multiline onChange={(lang, value) => updateL10n(["seo", "description"], lang, value)} />
       </CmsSection>
 
-      {message && <p className="lv2-admin-message">{message}</p>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={messageKind==="error"?message:""} notice={messageKind==="success"?message:""}/>
     </div>
   );
 }

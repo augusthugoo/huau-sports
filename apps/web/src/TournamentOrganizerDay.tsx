@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
 import { teamResultParticipantsFromForm } from "./TeamResultParticipants";
@@ -207,8 +208,7 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
       <div><div className="eyebrow">TOURNAMENT DAY · LOCAL FIRST</div><h2>{tr(locale,"Operación deportiva","Sport operations")}</h2><p className="muted">{tr(locale,"Resultados locales, publicación manual y estructura solo lectura.","Local results, manual publishing and read-only structure.")}</p></div>
       <div className="organizer-day-header-actions"><span className="pill">{tr(locale,"Local · revisión","Local · revision")} {session.publishedRevision}</span><button className="ghost small" type="button" onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Buscar checkpoint nuevo","Check for updates")}</button><button className="light small" type="button" onClick={openTv}>{tr(locale,"Abrir TV","Open TV")}</button></div>
     </header>
-    {error && <p className="h3-error" role="alert">{error}</p>}
-    {notice && <p className="notice-box" role="status">{notice}</p>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice}/>
     <div className="organizer-day-publish-actions">
       <span className="pill">{session.dirty ? tr(locale,"Cambios locales sin publicar","Local changes unpublished") : tr(locale,"Sin resultados locales pendientes","No pending local results")}</span>
       <button className="light small" disabled={busy} onClick={() => void publish(false)}>{tr(locale,"Publicar checkpoint","Publish checkpoint")}</button>
@@ -284,7 +284,7 @@ function OrganizerStandardForm({ match, locale, disabled, onSave }: { match: any
   return <form className="panel organizer-day-result-form" onSubmit={save}>
     <div><small>{text(match.categoryName)} · {text(match.roundLabel ?? match.stage)} · {text(match.courtLabel)} · {match.scheduleStart ? hour(num(match.scheduleStart),locale) : "—"}</small><strong>{text(match.sideA)} <em>vs</em> {text(match.sideB)}</strong></div>
     <OrganizerScoreFields key={`${text(match.encounterId)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} {...(bestOf === 3 ? { sets: rows(match.sets) } : { single: { scoreA: match.scoreA ?? null, scoreB: match.scoreB ?? null } })}/>
-    {error && <p className="h3-error">{error}</p>}
+    <AdminActionNotice locale={locale} busy={Boolean(false)} error={error} notice={""}/>
     <button disabled={disabled} className="light small">{match.status==="finished"?tr(locale,"Corregir local","Correct locally"):tr(locale,"Guardar local","Save locally")}</button>
   </form>;
 }
@@ -302,7 +302,7 @@ function OrganizerTeamForm({ category, encounter, match, locale, disabled, onSav
     <div><small>{text(category.name)} · {text(encounter.roundLabel ?? encounter.stage)} · {text(match.rubberKey)}</small><strong>{text(encounter.sideA)} <em>vs</em> {text(encounter.sideB)}</strong></div>
     <TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match}/>
     <OrganizerScoreFields key={`${text(match.id)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} sets={rows(match.sets)}/>
-    {error && <p className="h3-error">{error}</p>}
+    <AdminActionNotice locale={locale} busy={Boolean(false)} error={error} notice={""}/>
     <button disabled={disabled || !ready} className="light small">{match.resultStatus?tr(locale,"Corregir local","Correct locally"):tr(locale,"Guardar local","Save locally")}</button>
     {!ready && <small className="muted">{tr(locale,"Partido aún no habilitado.","Match not ready yet.")}</small>}
   </form>;

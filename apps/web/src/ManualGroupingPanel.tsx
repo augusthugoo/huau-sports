@@ -1,3 +1,4 @@
+import { AdminActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Locale } from "./i18n";
 
@@ -70,7 +71,7 @@ export function ManualGroupingPanel({ tournamentId, profileId, categories, assig
         <button type="button" className="light small" disabled={busy||!selectedId||(effectiveOperation==="create_team"?!teamName.trim():!targetId)||(effectiveOperation==="add_online"&&!teamId)} onClick={()=>void action({action: effectiveOperation,profileId,categoryId:selectedId,...(effectiveOperation==="create_team"?{teamName}:effectiveOperation==="join_entry"?{entryId:targetId}:effectiveOperation==="add_online"?{entryId:teamId,targetRegistrationId:targetId}:effectiveOperation==="pair_manual"?{targetProfileId:targetId}:{targetRegistrationId:targetId})})}>{busy?"…":tr(locale,"Confirmar armado","Confirm grouping")}</button>
       </>}
       {data?.requests.filter(r=>r.profileId===profileId).map(r=><div key={r.id} className="panel" style={{padding:10}}><strong>{tr(locale,"Solicitud de incorporación","Join request")}</strong><p>{r.requestedBy}{r.teamName?` · ${r.teamName}`:""}</p><div className="form-actions"><button className="light small" disabled={busy} onClick={()=>void action({action:"resolve_request",requestId:r.id,decision:"approve"})}>{tr(locale,"Aprobar","Approve")}</button><button className="ghost small" disabled={busy} onClick={()=>void action({action:"resolve_request",requestId:r.id,decision:"reject"})}>{tr(locale,"Rechazar","Reject")}</button></div></div>)}
-      {error&&<p className="registration-alert">{error}</p>}{message&&<p className="muted">{message}</p>}
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={message}/>
     </div>}
   </section>;
 }

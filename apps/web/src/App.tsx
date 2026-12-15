@@ -1,3 +1,4 @@
+import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
 import { DuprRatingField } from "./DuprRatingField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
@@ -416,7 +417,7 @@ function AuthScreen({ mode, locale, go, onDone }: { mode: "login"|"signup"; loca
                 : t(locale,"signUp")}
           </button>
 
-          {error && <p className="error">{error}</p>}
+          <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/>
         </form>
 
         {mode==="login" ? (
@@ -441,6 +442,7 @@ function AuthScreen({ mode, locale, go, onDone }: { mode: "login"|"signup"; loca
 function EmailVerificationScreen({locale,go,authenticated,onDone}:{locale:Locale;go:(p:string)=>void;authenticated:boolean;onDone:()=>Promise<void>}) {
   const params=new URLSearchParams(window.location.search); const verified=params.get("verified")==="1"; const verificationError=params.get("error");
   const [message,setMessage]=useState(""); const [busy,setBusy]=useState(false);
+  const [verificationMessageError,setVerificationMessageError]=useState(false);
   const pending=useMemo(()=>{try{return JSON.parse(localStorage.getItem("huau.pendingVerification")||"null") as {email?:string;sent?:boolean}|null;}catch{return null;}},[]);
   useEffect(()=>{
     if(!verified||verificationError||!authenticated)return;
@@ -455,19 +457,19 @@ function EmailVerificationScreen({locale,go,authenticated,onDone}:{locale:Locale
   },[verified,verificationError,authenticated,onDone]);
   const resend=async()=>{
     const email=String(pending?.email||"").trim();
-    if(!email){setMessage(copy(locale,"Volvé a iniciar sesión para reenviar la verificación.","Sign in again to resend verification."));return;}
-    setBusy(true);setMessage("");
+    if(!email){setVerificationMessageError(true);setMessage(copy(locale,"Volvé a iniciar sesión para reenviar la verificación.","Sign in again to resend verification."));return;}
+    setBusy(true);setMessage("");setVerificationMessageError(false);
     try{
       const result=await authClient.sendVerificationEmail({email,callbackURL:`${window.location.origin}/verify-email?verified=1`});
       if(result.error)throw new Error(result.error.message||"EMAIL_VERIFICATION_FAILED");
       localStorage.setItem("huau.pendingVerification",JSON.stringify({email,sent:true}));
       setMessage(copy(locale,"Te reenviamos el correo de verificación.","We resent the verification email."));
-    }catch(error){setMessage(error instanceof Error?error.message:"EMAIL_VERIFICATION_FAILED");}
+    }catch(error){setVerificationMessageError(true);setMessage(error instanceof Error?error.message:"EMAIL_VERIFICATION_FAILED");}
     finally{setBusy(false);}
   };
-  if(verificationError)return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"No pudimos verificar el email","We couldn't verify your email")}</h1><p className="muted">{copy(locale,"El enlace puede haber vencido o ya no ser válido. Podés pedir uno nuevo.","The link may have expired or no longer be valid. You can request a new one.")}</p><button className="light full" disabled={busy} onClick={()=>void resend()}>{busy?"…":copy(locale,"Reenviar verificación","Resend verification")}</button>{message&&<p className="muted">{message}</p>}<button className="text-button" onClick={()=>go("/login")}>{copy(locale,"Volver al login","Back to sign in")}</button></section></main>;
+  if(verificationError)return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"No pudimos verificar el email","We couldn't verify your email")}</h1><p className="muted">{copy(locale,"El enlace puede haber vencido o ya no ser válido. Podés pedir uno nuevo.","The link may have expired or no longer be valid. You can request a new one.")}</p><button className="light full" disabled={busy} onClick={()=>void resend()}>{busy?"…":copy(locale,"Reenviar verificación","Resend verification")}</button><AdminActionNotice locale={locale} busy={Boolean(busy)} error={verificationMessageError?message:""} notice={verificationMessageError?"":message}/><button className="text-button" onClick={()=>go("/login")}>{copy(locale,"Volver al login","Back to sign in")}</button></section></main>;
   if(verified)return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Email confirmado","Email verified")}</h1><p className="muted">{copy(locale,"Tu cuenta HUAU ya está activa. Podés continuar con tu perfil o volver al torneo donde estabas.","Your HUAU account is active. You can continue with your profile or return to the tournament you were viewing.")}</p><button className="light full" onClick={()=>{const next=sessionStorage.getItem("huau.afterAuth");if(next)sessionStorage.removeItem("huau.afterAuth");go(next||"/app");}}>{copy(locale,"Continuar","Continue")}</button></section></main>;
-  return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Revisá tu correo","Check your email")}</h1><p className="muted">{pending?.sent?copy(locale,"Te enviamos un enlace para confirmar tu cuenta HUAU. Revisá también Spam o Promociones.","We sent you a link to confirm your HUAU account. Check Spam or Promotions too."):copy(locale,"Tu email todavía no está verificado. Pedí un nuevo enlace para continuar.","Your email is not verified yet. Request a new link to continue.")}</p><button className="light full" disabled={busy} onClick={()=>void resend()}>{busy?"…":copy(locale,"Reenviar correo","Resend email")}</button>{message&&<p className="muted">{message}</p>}<button className="text-button" onClick={()=>go("/login")}>{copy(locale,"Volver al login","Back to sign in")}</button></section></main>;
+  return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Revisá tu correo","Check your email")}</h1><p className="muted">{pending?.sent?copy(locale,"Te enviamos un enlace para confirmar tu cuenta HUAU. Revisá también Spam o Promociones.","We sent you a link to confirm your HUAU account. Check Spam or Promotions too."):copy(locale,"Tu email todavía no está verificado. Pedí un nuevo enlace para continuar.","Your email is not verified yet. Request a new link to continue.")}</p><button className="light full" disabled={busy} onClick={()=>void resend()}>{busy?"…":copy(locale,"Reenviar correo","Resend email")}</button><AdminActionNotice locale={locale} busy={Boolean(busy)} error={verificationMessageError?message:""} notice={verificationMessageError?"":message}/><button className="text-button" onClick={()=>go("/login")}>{copy(locale,"Volver al login","Back to sign in")}</button></section></main>;
 }
 
 function RecoveryScreen({locale,go}:{locale:Locale;go:(p:string)=>void}) {
@@ -482,7 +484,7 @@ function RecoveryScreen({locale,go}:{locale:Locale;go:(p:string)=>void}) {
     }catch(e){setError(e instanceof Error?e.message:"PASSWORD_RESET_REQUEST_FAILED");}
     finally{setBusy(false);}
   };
-  return <main className="auth-page"><button className="back-link" onClick={()=>go("/login")}>← {t(locale,"back")}</button><section className="auth-card"><HuauBrand center /><h1>{t(locale,"recover")}</h1>{sent?<><p className="muted">{copy(locale,"Si existe una cuenta con ese email, te enviamos un enlace para crear una nueva contraseña. Revisá también Spam o Promociones.","If an account exists for that email, we sent a link to create a new password. Check Spam or Promotions too.")}</p><button className="light full" onClick={()=>go("/login")}>{copy(locale,"Volver al login","Back to sign in")}</button></>:<form onSubmit={submit}><p className="muted">{copy(locale,"Ingresá el email de tu cuenta HUAU y te enviaremos un enlace de recuperación.","Enter your HUAU account email and we'll send you a recovery link.")}</p><Field name="email" label={t(locale,"email")} type="email"/><button className="light full" disabled={busy}>{busy?"…":copy(locale,"Enviar enlace","Send reset link")}</button>{error&&<p className="error">{error}</p>}</form>}</section></main>;
+  return <main className="auth-page"><button className="back-link" onClick={()=>go("/login")}>← {t(locale,"back")}</button><section className="auth-card"><HuauBrand center /><h1>{t(locale,"recover")}</h1>{sent?<><p className="muted">{copy(locale,"Si existe una cuenta con ese email, te enviamos un enlace para crear una nueva contraseña. Revisá también Spam o Promociones.","If an account exists for that email, we sent a link to create a new password. Check Spam or Promotions too.")}</p><button className="light full" onClick={()=>go("/login")}>{copy(locale,"Volver al login","Back to sign in")}</button></>:<form onSubmit={submit}><p className="muted">{copy(locale,"Ingresá el email de tu cuenta HUAU y te enviaremos un enlace de recuperación.","Enter your HUAU account email and we'll send you a recovery link.")}</p><Field name="email" label={t(locale,"email")} type="email"/><button className="light full" disabled={busy}>{busy?"…":copy(locale,"Enviar enlace","Send reset link")}</button><AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/></form>}</section></main>;
 }
 
 function ResetPasswordScreen({locale,go}:{locale:Locale;go:(p:string)=>void}) {
@@ -502,13 +504,14 @@ function ResetPasswordScreen({locale,go}:{locale:Locale;go:(p:string)=>void}) {
   };
   if(tokenError||!token)return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Enlace inválido o vencido","Invalid or expired link")}</h1><p className="muted">{copy(locale,"Pedí un nuevo correo de recuperación para continuar.","Request a new password recovery email to continue.")}</p><button className="light full" onClick={()=>go("/recover")}>{copy(locale,"Pedir otro enlace","Request another link")}</button></section></main>;
   if(done)return <main className="auth-page"><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Contraseña actualizada","Password updated")}</h1><p className="muted">{copy(locale,"Tu contraseña cambió correctamente. Por seguridad, cerramos las sesiones anteriores.","Your password was changed successfully. For security, previous sessions were signed out.")}</p><button className="light full" onClick={()=>go("/login")}>{copy(locale,"Iniciar sesión","Sign in")}</button></section></main>;
-  return <main className="auth-page"><button className="back-link" onClick={()=>go("/login")}>← {t(locale,"back")}</button><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Nueva contraseña","New password")}</h1><form onSubmit={submit}><PasswordField name="password" label={copy(locale,"Nueva contraseña","New password")} locale={locale} autoComplete="new-password"/><PasswordField name="confirmPassword" label={copy(locale,"Repetir contraseña","Repeat password")} locale={locale} autoComplete="new-password"/><button className="light full" disabled={busy}>{busy?"…":copy(locale,"Guardar contraseña","Save password")}</button>{error&&<p className="error">{error}</p>}</form></section></main>;
+  return <main className="auth-page"><button className="back-link" onClick={()=>go("/login")}>← {t(locale,"back")}</button><section className="auth-card"><HuauBrand center /><h1>{copy(locale,"Nueva contraseña","New password")}</h1><form onSubmit={submit}><PasswordField name="password" label={copy(locale,"Nueva contraseña","New password")} locale={locale} autoComplete="new-password"/><PasswordField name="confirmPassword" label={copy(locale,"Repetir contraseña","Repeat password")} locale={locale} autoComplete="new-password"/><button className="light full" disabled={busy}>{busy?"…":copy(locale,"Guardar contraseña","Save password")}</button><AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/></form></section></main>;
 }
 
 function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLocale:(l:Locale)=>void;go:(p:string)=>void;me:Me|null;loading:boolean;refreshMe:()=>Promise<void>}) {
   const [publicTournaments,setPublicTournaments]=useState<PublicTournamentSummary[]>([]);
   const [profileBusy,setProfileBusy]=useState(false);
   const [profileMessage,setProfileMessage]=useState("");
+  const [profileError,setProfileError]=useState("");
   const [profileEditing,setProfileEditing]=useState(false);
   const [hasOrganizerTournaments,setHasOrganizerTournaments]=useState(false);
   useEffect(()=>{
@@ -560,7 +563,7 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
   const saveProfile=async(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();
     setProfileBusy(true);
-    setProfileMessage("");
+    setProfileMessage("");setProfileError("");
 
     const form=new FormData(event.currentTarget);
 
@@ -588,7 +591,7 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
       setProfileEditing(false);
       setProfileMessage(copy(locale,"Perfil actualizado.","Profile updated."));
     }catch(error){
-      setProfileMessage(error instanceof Error?error.message:"PROFILE_UPDATE_FAILED");
+      setProfileError(error instanceof Error?error.message:"PROFILE_UPDATE_FAILED");
     }finally{
       setProfileBusy(false);
     }
@@ -596,7 +599,7 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
 
   return (
     <Shell locale={locale} go={go} me={me}>
-      <main className="dashboard player-profile-page player-profile-page-v3">
+      <main className="dashboard player-profile-page player-profile-page-v3"><AdminActionNotice locale={locale} busy={Boolean(profileBusy)} error={profileError} notice={profileMessage}/>
         <section className="player-v2-hero">
           <div className="player-v2-identity">
             <PlayerAvatar name={fullName} size="lg" />
@@ -749,7 +752,7 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
                   <button className="light small" disabled={profileBusy}>
                     {profileBusy?"…":copy(locale,"Guardar cambios","Save changes")}
                   </button>
-                  {profileMessage&&<span className="muted">{profileMessage}</span>}
+
                 </div>
               </form>
             )}
@@ -861,21 +864,21 @@ function MyHuau({locale,setLocale,go,me,loading,refreshMe}:{locale:Locale;setLoc
 }
 
 function PublicOrganization({slug,locale,go,me,refreshMe,authenticated}:{slug:string;locale:Locale;go:(p:string)=>void;me:Me|null;refreshMe:()=>Promise<void>;authenticated:boolean}) {
-  const [org,setOrg]=useState<Organization|null>(null); const [state,setState]=useState("");
-  useEffect(()=>{ void api<{organization:Organization}>(`/api/organizations/${encodeURIComponent(slug)}`).then(r=>setOrg(r.organization)); },[slug]);
+  const [org,setOrg]=useState<Organization|null>(null); const [state,setState]=useState(""); const [joinBusy,setJoinBusy]=useState(false);
+  useEffect(()=>{ void api<{organization:Organization}>(`/api/organizations/${encodeURIComponent(slug)}`).then(r=>setOrg(r.organization)).catch(e=>setState(e instanceof Error?e.message:"ORGANIZATION_LOAD_FAILED")); },[slug]);
   const membership=me?.memberships.find(m=>m.organizationId===org?.id); const pendingRequest=me?.membershipRequests?.find(r=>r.organizationId===org?.id&&r.status==="pending");
-  const request=async()=>{ if(!org)return; try{await api(`/api/organizations/${org.id}/membership-requests`,{method:"POST",body:"{}"});setState("sent");await refreshMe();}catch(e){setState(e instanceof Error?e.message:"error");}};
-  const content=<main className="public-org">{org?<><div className="eyebrow">{org.type}</div><h1>{org.name}</h1><p>{org.description||"HUAU Organization"}</p><div className="public-org-actions">{membership?<span className="pill strong">{membership.status}</span>:pendingRequest?<span className="pill strong">{t(locale,"pending")}</span>:authenticated?<button className="light" onClick={()=>void request()} disabled={state==="sent"}>{state==="sent"?t(locale,"requestSent"):t(locale,"requestJoin")}</button>:<button className="light" onClick={()=>go("/login")}>{t(locale,"enter")}</button>}</div></>:<p>Loading…</p>}</main>;
+  const request=async()=>{ if(!org||joinBusy)return;setJoinBusy(true);setState("");try{await api(`/api/organizations/${org.id}/membership-requests`,{method:"POST",body:"{}"});setState("sent");await refreshMe();}catch(e){setState(e instanceof Error?e.message:"error");}finally{setJoinBusy(false);}};
+  const content=<main className="public-org"><AdminActionNotice locale={locale} busy={Boolean(joinBusy)} error={state==="sent"?"":state} notice={state==="sent"?t(locale,"requestSent"):""}/>{org?<><div className="eyebrow">{org.type}</div><h1>{org.name}</h1><p>{org.description||"HUAU Organization"}</p><div className="public-org-actions">{membership?<span className="pill strong">{membership.status}</span>:pendingRequest?<span className="pill strong">{t(locale,"pending")}</span>:authenticated?<button className="light" onClick={()=>void request()} disabled={state==="sent"||joinBusy}>{state==="sent"?t(locale,"requestSent"):t(locale,"requestJoin")}</button>:<button className="light" onClick={()=>go("/login")}>{t(locale,"enter")}</button>}</div></>:<p>Loading…</p>}</main>;
   if(authenticated) return <Shell locale={locale} go={go} me={me}>{content}</Shell>;
   return <div className="app-shell"><header className="topbar"><HuauBrand onClick={()=>go("/")} /><button className="light small" onClick={()=>go("/login")}>{t(locale,"enter")}</button></header>{content}</div>;
 }
 
 function OrganizationAdmin({organizationId,locale,go,me,refreshMe}:{organizationId:string;locale:Locale;go:(p:string)=>void;me:Me|null;refreshMe:()=>Promise<void>}) {
-  const [requests,setRequests]=useState<JoinRequest[]>([]); const [error,setError]=useState("");
+  const [requests,setRequests]=useState<JoinRequest[]>([]); const [error,setError]=useState(""); const [busy,setBusy]=useState(false);
   const load=useCallback(async()=>{try{const r=await api<{requests:JoinRequest[]}>(`/api/admin/organizations/${organizationId}/membership-requests`);setRequests(r.requests);}catch(e){setError(e instanceof Error?e.message:"error")}},[organizationId]);
   useEffect(()=>{void load()},[load]);
-  const review=async(id:string,decision:"approve"|"reject")=>{await api(`/api/admin/membership-requests/${id}/review`,{method:"POST",body:JSON.stringify({decision})});await load();await refreshMe();};
-  return <Shell locale={locale} go={go} me={me}><main className="dashboard"><section className="dashboard-head"><div><h1>{copy(locale,"Administración","Administration")}</h1></div><button className="light" onClick={()=>go(`/admin/organizations/${organizationId}/tournaments`)}>{copy(locale,"Ver torneos","View tournaments")} →</button></section><div className="admin-module-strip"><button className="active">{copy(locale,"Solicitudes","Requests")}</button><button onClick={()=>go(`/admin/organizations/${organizationId}/tournaments`)}>{copy(locale,"Torneos","Tournaments")}</button></div><section className="panel wide"><div className="panel-title"><h2>{t(locale,"membershipRequests")}</h2><span>{requests.length}</span></div>{error&&<p className="error">{error}</p>}{requests.length?<div className="request-list">{requests.map(r=><article key={r.id}><div><strong>{r.firstName&&r.lastName?`${r.firstName} ${r.lastName}`:r.name}</strong><span>{r.email}</span></div><div className="card-actions"><button className="ghost" onClick={()=>void review(r.id,"reject")}>{t(locale,"reject")}</button><button className="light small" onClick={()=>void review(r.id,"approve")}>{t(locale,"approve")}</button></div></article>)}</div>:<p className="muted">{t(locale,"noRequests")}</p>}</section></main></Shell>;
+  const review=async(id:string,decision:"approve"|"reject")=>{if(busy)return;setBusy(true);setError("");try{await api(`/api/admin/membership-requests/${id}/review`,{method:"POST",body:JSON.stringify({decision})});showActionNotice(locale,"success",copy(locale,"Solicitud revisada.","Request reviewed."));await load();await refreshMe();}catch(e){setError(e instanceof Error?e.message:"MEMBERSHIP_REVIEW_FAILED");}finally{setBusy(false);}};
+  return <Shell locale={locale} go={go} me={me}><main className="dashboard"><section className="dashboard-head"><div><h1>{copy(locale,"Administración","Administration")}</h1></div><button className="light" onClick={()=>go(`/admin/organizations/${organizationId}/tournaments`)}>{copy(locale,"Ver torneos","View tournaments")} →</button></section><div className="admin-module-strip"><button className="active">{copy(locale,"Solicitudes","Requests")}</button><button onClick={()=>go(`/admin/organizations/${organizationId}/tournaments`)}>{copy(locale,"Torneos","Tournaments")}</button></div><section className="panel wide"><div className="panel-title"><h2>{t(locale,"membershipRequests")}</h2><span>{requests.length}</span></div><AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={""}/>{requests.length?<div className="request-list">{requests.map(r=><article key={r.id}><div><strong>{r.firstName&&r.lastName?`${r.firstName} ${r.lastName}`:r.name}</strong><span>{r.email}</span></div><div className="card-actions"><button className="ghost" disabled={busy} onClick={()=>void review(r.id,"reject")}>{t(locale,"reject")}</button><button className="light small" disabled={busy} onClick={()=>void review(r.id,"approve")}>{t(locale,"approve")}</button></div></article>)}</div>:<p className="muted">{t(locale,"noRequests")}</p>}</section></main></Shell>;
 }
 
 function TournamentList({organizationId,locale,go,me}:{organizationId:string;locale:Locale;go:(p:string)=>void;me:Me|null}) {
@@ -885,9 +888,9 @@ function TournamentList({organizationId,locale,go,me}:{organizationId:string;loc
   const [deletingId,setDeletingId]=useState("");
   const load=useCallback(async()=>{try{const r=await api<{tournaments:TournamentSummary[]}>(`/api/admin/organizations/${organizationId}/tournaments`);setItems(r.tournaments);setError("");}catch(e){setError(e instanceof Error?e.message:"error")}},[organizationId]);
   useEffect(()=>{void load()},[load]);
-  const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();setBusy(true);setError("");const form=new FormData(event.currentTarget);try{const r=await api<{tournament:{id:string}}>(`/api/admin/organizations/${organizationId}/tournaments`,{method:"POST",body:JSON.stringify({name:form.get("name"),sport:form.get("sport"),startDate:form.get("startDate"),endDate:form.get("endDate")||null,courtCount:Number(form.get("courtCount")),visibility:form.get("visibility")})});go(`/admin/organizations/${organizationId}/tournaments/${r.tournament.id}`);}catch(e){setError(e instanceof Error?e.message:"error");setBusy(false)}};
-  const removeTournament=async(item:TournamentSummary)=>{const typed=window.prompt(copy(locale,`Eliminar ${item.name} borra jugadores, categorías, cronograma y resultados. Escribí exactamente: ${item.name}`,`Deleting ${item.name} removes players, categories, schedule and results. Type exactly: ${item.name}`));if(typed!==item.name)return;setDeletingId(item.id);setError("");try{await api(`/api/admin/tournaments/${item.id}`,{method:"DELETE",body:JSON.stringify({confirmDelete:true})});await load();}catch(e){setError(e instanceof Error?e.message:"error");}finally{setDeletingId("");}};
-  return <Shell locale={locale} go={go} me={me}><main className="dashboard tournament-list-page"><button className="section-back" onClick={()=>go(`/admin/organizations/${organizationId}`)}>← {copy(locale,"Organización","Organization")}</button><section className="dashboard-head"><div><div className="eyebrow">HUAU Tournament</div><h1>{copy(locale,"Torneos","Tournaments")}</h1><p className="muted">{copy(locale,"Creá, prepará y operá cada competencia desde un único workspace.","Create, prepare and operate every competition from one workspace.")}</p></div></section><section className="tournament-list-grid"><div className="panel"><h2>{copy(locale,"Nuevo torneo","New tournament")}</h2><form onSubmit={submit}><Field name="name" label={copy(locale,"Nombre","Name")}/><div className="two"><label><span>{copy(locale,"Deporte","Sport")}</span><select name="sport" defaultValue="pickleball"><option value="pickleball">Pickleball</option><option value="padel">Padel</option><option value="tennis">Tennis</option></select></label><Field name="courtCount" label={copy(locale,"Canchas","Courts")} type="number"/></div><div className="two"><Field name="startDate" label={copy(locale,"Inicio","Start") } type="date"/><Field name="endDate" label={copy(locale,"Fin (opcional)","End (optional)")} type="date" required={false}/></div><label><span>{copy(locale,"Visibilidad","Visibility")}</span><select name="visibility" defaultValue="public"><option value="public">{copy(locale,"Público","Public")}</option><option value="members">{copy(locale,"Miembros","Members")}</option><option value="invite">{copy(locale,"Invitación","Invite")}</option></select></label><button className="light full" disabled={busy}>{busy?"…":copy(locale,"Crear torneo","Create tournament")}</button>{error&&<p className="error">{error}</p>}</form></div><div className="panel wide"><div className="panel-title"><h2>{copy(locale,"Tus torneos","Your tournaments")}</h2><span>{items.length}</span></div><div className="tournament-card-list">{items.length?items.map(item=><article className="tournament-card-shell" key={item.id}><button className="tournament-card" onClick={()=>go(`/admin/organizations/${organizationId}/tournaments/${item.id}`)}><div><span className="pill">{item.sport}</span><h3>{item.name}</h3><p>{displayDate(item.startAt)} · {item.courtCount} {copy(locale,"canchas","courts")}</p></div><div className="tournament-card-meta"><strong>{item.status.replaceAll("_"," ")}</strong><span>{item.categoryCount} {copy(locale,"categorías","categories")} · {item.entryCount} {copy(locale,"inscriptos","entries")}</span></div></button><button className="tournament-delete" disabled={deletingId===item.id} onClick={()=>void removeTournament(item)} title={copy(locale,"Eliminar torneo","Delete tournament")}>{deletingId===item.id?"…":"×"}</button></article>):<div className="empty-state">{copy(locale,"Todavía no hay torneos.","No tournaments yet.")}</div>}</div></div></section></main></Shell>;
+  const submit=async(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();setBusy(true);setError("");const form=new FormData(event.currentTarget);try{const r=await api<{tournament:{id:string}}>(`/api/admin/organizations/${organizationId}/tournaments`,{method:"POST",body:JSON.stringify({name:form.get("name"),sport:form.get("sport"),startDate:form.get("startDate"),endDate:form.get("endDate")||null,courtCount:Number(form.get("courtCount")),visibility:form.get("visibility")})});showActionNotice(locale,"success",copy(locale,"Torneo creado.","Tournament created."));go(`/admin/organizations/${organizationId}/tournaments/${r.tournament.id}`);}catch(e){setError(e instanceof Error?e.message:"error");setBusy(false)}};
+  const removeTournament=async(item:TournamentSummary)=>{const typed=window.prompt(copy(locale,`Eliminar ${item.name} borra jugadores, categorías, cronograma y resultados. Escribí exactamente: ${item.name}`,`Deleting ${item.name} removes players, categories, schedule and results. Type exactly: ${item.name}`));if(typed!==item.name)return;setDeletingId(item.id);setError("");try{await api(`/api/admin/tournaments/${item.id}`,{method:"DELETE",body:JSON.stringify({confirmDelete:true})});showActionNotice(locale,"success",copy(locale,"Torneo eliminado.","Tournament deleted."));await load();}catch(e){setError(e instanceof Error?e.message:"error");}finally{setDeletingId("");}};
+  return <Shell locale={locale} go={go} me={me}><main className="dashboard tournament-list-page"><button className="section-back" onClick={()=>go(`/admin/organizations/${organizationId}`)}>← {copy(locale,"Organización","Organization")}</button><section className="dashboard-head"><div><div className="eyebrow">HUAU Tournament</div><h1>{copy(locale,"Torneos","Tournaments")}</h1><p className="muted">{copy(locale,"Creá, prepará y operá cada competencia desde un único workspace.","Create, prepare and operate every competition from one workspace.")}</p></div></section><section className="tournament-list-grid"><div className="panel"><h2>{copy(locale,"Nuevo torneo","New tournament")}</h2><form onSubmit={submit}><Field name="name" label={copy(locale,"Nombre","Name")}/><div className="two"><label><span>{copy(locale,"Deporte","Sport")}</span><select name="sport" defaultValue="pickleball"><option value="pickleball">Pickleball</option><option value="padel">Padel</option><option value="tennis">Tennis</option></select></label><Field name="courtCount" label={copy(locale,"Canchas","Courts")} type="number"/></div><div className="two"><Field name="startDate" label={copy(locale,"Inicio","Start") } type="date"/><Field name="endDate" label={copy(locale,"Fin (opcional)","End (optional)")} type="date" required={false}/></div><label><span>{copy(locale,"Visibilidad","Visibility")}</span><select name="visibility" defaultValue="public"><option value="public">{copy(locale,"Público","Public")}</option><option value="members">{copy(locale,"Miembros","Members")}</option><option value="invite">{copy(locale,"Invitación","Invite")}</option></select></label><button className="light full" disabled={busy}>{busy?"…":copy(locale,"Crear torneo","Create tournament")}</button><AdminActionNotice locale={locale} busy={Boolean(busy||deletingId)} error={error} notice={""}/></form></div><div className="panel wide"><div className="panel-title"><h2>{copy(locale,"Tus torneos","Your tournaments")}</h2><span>{items.length}</span></div><div className="tournament-card-list">{items.length?items.map(item=><article className="tournament-card-shell" key={item.id}><button className="tournament-card" onClick={()=>go(`/admin/organizations/${organizationId}/tournaments/${item.id}`)}><div><span className="pill">{item.sport}</span><h3>{item.name}</h3><p>{displayDate(item.startAt)} · {item.courtCount} {copy(locale,"canchas","courts")}</p></div><div className="tournament-card-meta"><strong>{item.status.replaceAll("_"," ")}</strong><span>{item.categoryCount} {copy(locale,"categorías","categories")} · {item.entryCount} {copy(locale,"inscriptos","entries")}</span></div></button><button className="tournament-delete" disabled={deletingId===item.id} onClick={()=>void removeTournament(item)} title={copy(locale,"Eliminar torneo","Delete tournament")}>{deletingId===item.id?"…":"×"}</button></article>):<div className="empty-state">{copy(locale,"Todavía no hay torneos.","No tournaments yet.")}</div>}</div></div></section></main></Shell>;
 }
 
 function PlatformAdmin({locale,go,refreshMe}:{locale:Locale;go:(p:string)=>void;refreshMe:()=>Promise<void>}) {
@@ -906,7 +909,7 @@ function PlatformAdmin({locale,go,refreshMe}:{locale:Locale;go:(p:string)=>void;
           description:f.get("description"),
         }),
       });
-      setMessage("OK");
+      showActionNotice(locale,"success",copy(locale,"Organización creada.","Organization created."));setMessage("");
       await refreshMe();
       go(`/organizations/${r.organization.slug}`);
     }catch(err){
@@ -959,7 +962,7 @@ function PlatformAdmin({locale,go,refreshMe}:{locale:Locale;go:(p:string)=>void;
                 <textarea name="description" rows={4}/>
               </label>
               <button className="light">{t(locale,"create")}</button>
-              {message&&<p>{message}</p>}
+              <AdminActionNotice locale={locale} busy={Boolean(false)} error={message} notice={""}/>
             </form>
           </section>
         </>

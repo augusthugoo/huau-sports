@@ -1,3 +1,4 @@
+import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState } from "react";
 import type { Locale } from "./i18n";
@@ -53,6 +54,7 @@ export function DuprExportPanel({locale,snapshot}:{locale:Locale;snapshot:Tourna
       const body=await response.json() as {ok?:boolean;players?:DuprPlayer[];code?:string};
       if(!response.ok||!body.ok||!Array.isArray(body.players))throw new Error(body.code??`HTTP_${response.status}`);
       setReview({snapshot,review:collectDuprMatches(snapshot,body.players)});
+      showActionNotice(locale,"success",tr(locale,"Revisión CSV preparada.","CSV review prepared."));
     }catch(e){setError(e instanceof Error?e.message:"DUPR_EXPORT_LOAD_FAILED");}
     finally{setLoading(false);}
   }
@@ -65,6 +67,7 @@ export function DuprExportPanel({locale,snapshot}:{locale:Locale;snapshot:Tourna
       const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
       const anchor=document.createElement("a");
       anchor.href=url;anchor.download=`huau-dupr-${snapshot.tournamentId}.csv`;anchor.click();
+      showActionNotice(locale,"success",tr(locale,"Descarga CSV solicitada. No se enviaron resultados a DUPR.","CSV download requested. No results sent to DUPR."));
       window.setTimeout(()=>URL.revokeObjectURL(url),1000);
       setError("");
     }catch(e){setError(e instanceof Error?e.message:"DUPR_EXPORT_FAILED");}
@@ -74,7 +77,7 @@ export function DuprExportPanel({locale,snapshot}:{locale:Locale;snapshot:Tourna
     <h2>{tr(locale,"Exportar resultados a DUPR","Export results to DUPR")}</h2>
     <p className="muted">{tr(locale,"Solo partidos finalizados y con participantes identificados. La revisión usa la copia local de Jornada y los IDs actuales de Administración. No sube resultados ni modifica HUAU.","Only completed matches with identified players. Review uses the local Day snapshot and current Administration IDs. It does not upload results or change HUAU.")}</p>
     <div className="form-actions"><button className="light" disabled={loading} onClick={()=>void load()}>{loading?"…":tr(locale,"Preparar y revisar CSV","Prepare and review CSV")}</button></div>
-    {error&&<p role="alert">{error}</p>}
+    <AdminActionNotice locale={locale} busy={Boolean(loading)} error={error} notice={""}/>
     {review&&!fresh&&<p role="alert">{tr(locale,"La copia local cambió. Volvé a preparar el CSV antes de exportar.","The local snapshot changed. Prepare the CSV again before exporting.")}</p>}
     {review&&fresh&&<>
       <div className="td-recovery-meta">
