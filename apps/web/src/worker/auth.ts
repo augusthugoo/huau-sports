@@ -1,12 +1,15 @@
 import { betterAuth } from "better-auth";
+import { hashPassword } from "better-auth/crypto";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { createDb } from "@huau/db";
 import * as schema from "@huau/db/schema";
 import { sendTransactionalEmail } from "./email";
 
-export function createAuth(env: Env) {
+export function createAuth(env: Env, signupTrace?: (stage: string) => void) {
+  signupTrace?.("auth_create_db_begin");
   const db = createDb(env.HUAU_DB);
-  return betterAuth({
+  signupTrace?.("auth_create_db_end");
+  const auth = betterAuth({
     database: drizzleAdapter(db, {
       provider: "sqlite",
       schema,
@@ -14,8 +17,21 @@ export function createAuth(env: Env) {
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     basePath: "/api/auth",
+    ...(signupTrace ? {
+      databaseHooks: {
+        user: { create: {
+          before: async () => { signupTrace("user_create_before"); },
+          after: async () => { signupTrace("user_create_after_hook"); },
+        } },
+        account: { create: {
+          before: async () => { signupTrace("account_create_before"); },
+          after: async () => { signupTrace("account_create_after_hook"); },
+        } },
+      },
+    } : {}),
     emailVerification: {
       sendVerificationEmail: async ({ user, url }) => {
+        signupTrace?.("verification_email_begin");
         await sendTransactionalEmail(env, {
           to: user.email,
           toName: user.name,
@@ -27,6 +43,7 @@ export function createAuth(env: Env) {
           footer: "El enlace vence en 24 horas. Si no creaste esta cuenta, podés ignorar este correo.",
           tag: "huau-email-verification",
         });
+        signupTrace?.("verification_email_end");
       },
       sendOnSignUp: true,
       sendOnSignIn: false,
@@ -47,6 +64,15 @@ export function createAuth(env: Env) {
     },
     emailAndPassword: {
       enabled: true,
+      // Same Better Auth hash function and settings; trace only on the signup route.
+      ...(signupTrace ? { password: {
+        hash: async (password: string) => {
+          signupTrace("password_hash_begin");
+          const result = await hashPassword(password);
+          signupTrace("password_hash_end");
+          return result;
+        },
+      } } : {}),
       minPasswordLength: 8,
       requireEmailVerification: true,
       revokeSessionsOnPasswordReset: true,
@@ -89,6 +115,8 @@ export function createAuth(env: Env) {
       "https://*-huau-sports-staging.augusthugoo.workers.dev",
     ],
   });
+  signupTrace?.("auth_constructed");
+  return auth;
 }
 
 export type HuauAuth = ReturnType<typeof createAuth>;

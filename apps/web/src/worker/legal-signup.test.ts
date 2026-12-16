@@ -18,6 +18,18 @@ describe("HUAU legal signup audit recovery",()=>{
    expect(resp.status).toBe(200);expect(handler).toHaveBeenCalledTimes(1);
    expect(sqls.some(sql=>sql.includes("status='recorded'"))).toBe(true);
  });
+ it("emits only fixed diagnostic stages without changing successful signup",async()=>{
+   const trace=vi.fn();
+   const env=mockDb(async()=>({meta:{changes:1}}));
+   const handler=vi.fn(async()=>Response.json({user:{id:"u1",email}}));
+   const resp=await signupWithLegalAcceptance(request(),env,handler,trace);
+   expect(resp.status).toBe(200);
+   expect(handler).toHaveBeenCalledTimes(1);
+   expect(trace.mock.calls).toEqual([
+     ["legal_input_begin"], ["legal_claim_begin"], ["legal_claimed"],
+     ["auth_response_200"], ["legal_finalize_begin"], ["legal_finalize_end"],
+   ]);
+ });
  it("recovers audit after login with a matching account",async()=>{
    const sqls:string[]=[];
    const env=mockDb(async(sql)=>{sqls.push(sql);return {meta:{changes:1}}},

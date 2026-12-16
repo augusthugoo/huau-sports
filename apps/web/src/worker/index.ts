@@ -544,7 +544,25 @@ export default {
       return createLegalSignupIntent(request, env);
     }
     if (url.pathname === "/api/auth/sign-up/email" && request.method === "POST") {
-      return signupWithLegalAcceptance(request, env, (original) => createAuth(env).handler(original));
+      // Temporary diagnostic; only fixed stage names and a random correlation ID are logged.
+      const traceId = crypto.randomUUID();
+      const started = performance.now();
+      const trace = (stage: string) => {
+        console.info("HUAU_SIGNUP_TRACE", traceId, stage, "elapsed_ms", Math.round(performance.now() - started));
+      };
+      trace("signup_enter");
+      try {
+        const response = await signupWithLegalAcceptance(request, env, (original) => {
+          trace("auth_handler_begin");
+          const auth = createAuth(env, trace);
+          return auth.handler(original);
+        }, trace);
+        trace(`signup_response_${response.status}`);
+        return response;
+      } catch (error) {
+        trace("signup_threw");
+        throw error;
+      }
     }
     if (url.pathname.startsWith("/api/auth/")) {
       return createAuth(env).handler(request);

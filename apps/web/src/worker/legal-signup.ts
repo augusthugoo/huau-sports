@@ -78,28 +78,33 @@ async function settleFailedSignup(env: Env, email: string, token: string, starte
 }
 
 /** Wrap Better Auth's existing email signup; all successful new signups require an auditable server-side intent. */
-export async function signupWithLegalAcceptance(request: Request, env: Env, handler: (request: Request) => Promise<Response>): Promise<Response> {
+export async function signupWithLegalAcceptance(request: Request, env: Env, handler: (request: Request) => Promise<Response>, trace?: (stage: string) => void): Promise<Response> {
+  trace?.("legal_input_begin");
   const input = await request.clone().json().catch(() => null) as Record<string,unknown> | null;
   const email = normalize(input?.email);
   const token = request.headers.get("x-huau-legal-token")?.trim() ?? "";
   if (!goodEmail(email) || !/^[0-9a-f-]{36}$/i.test(token)) return respond({ ok:false,code:"LEGAL_ACCEPTANCE_REQUIRED" },400);
   const stamp = now();
+  trace?.("legal_claim_begin");
   const claim = await env.HUAU_DB.prepare(
     `UPDATE legal_signup_acceptances SET status='started', started_at=?
        WHERE id=? AND email=? AND status='pending' AND expires_at>=?
          AND terms_version=? AND privacy_version=?`,
   ).bind(stamp, token, email, stamp, HUAU_TERMS_VERSION, HUAU_PRIVACY_VERSION).run();
   if (Number(claim.meta.changes ?? 0) !== 1) return respond({ ok:false,code:"LEGAL_ACCEPTANCE_INVALID_OR_EXPIRED" },409);
+  trace?.("legal_claimed");
   let response: Response;
   try { response = await handler(request); }
   catch (error) {
     await settleFailedSignup(env,email,token,stamp);
     throw error;
   }
+  trace?.(`auth_response_${response.status}`);
   if (!response.ok) {
     await settleFailedSignup(env,email,token,stamp);
     return response;
   }
+  trace?.("legal_finalize_begin");
   const data = await response.clone().json().catch(() => null) as { user?: { id?: string; email?: string } } | null;
   try {
     let userId = typeof data?.user?.id === "string" && normalize(data.user.email) === email ? data.user.id : "";
@@ -115,9 +120,11 @@ export async function signupWithLegalAcceptance(request: Request, env: Env, hand
        WHERE id=? AND email=? AND status='started'`,
     ).bind(userId,now(),token,email).run();
     if (Number(recorded.meta.changes??0)!==1) throw new Error("AUDIT_LINK_FAILED");
+    trace?.("legal_finalize_end");
   } catch {
     // The immutable acknowledgement was persisted BEFORE Better Auth ran.
     // Never return a false signup failure after the user has been created.
+    trace?.("legal_finalize_deferred");
     console.error("HUAU legal signup: account created; audit linkage deferred");
   }
   return response;
