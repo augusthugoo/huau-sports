@@ -76,7 +76,8 @@ const registrationPricingSummary=(settings:Settings,locale:Locale,currency:strin
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function request<T=any>(path:string,init?:RequestInit):Promise<T>{
   const response=await fetch(path,{...init,headers:{"content-type":"application/json",...init?.headers}});
-  const payload=await response.json() as T&{code?:string;impact?:string};
+  let payload:T&{code?:string;impact?:string};
+  try{payload=await response.json() as typeof payload;}catch{throw new ApiError(`HTTP_${response.status}_NON_JSON`);}
   if(!response.ok)throw new ApiError(payload.code||`HTTP_${response.status}`,payload.impact);
   return payload;
 }
@@ -356,6 +357,9 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
   const operationsRef=useRef<WorkspaceOperation[]>([]);
   const baseRevisionRef=useRef(0);
   const cleanRef=useRef<{detail:Detail;competitions:CoreCompetition[];baseRevision:number}|null>(null);
+  const ratingsRefreshPending=useRef(false);
+  const ratingsSaving=useRef(false);
+  const ratingsNavigating=useRef(false);
 
   const installState=useCallback((
     nextDetail:Detail,
@@ -451,8 +455,10 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
         await preloadTeamSnapshot(tournamentId,refreshTeam);
       }
       await installServerBundle(bundle,recoverDraft);
+      return true;
     }catch(e){
       setError(e instanceof Error?e.message:"WORKSPACE_LOAD_FAILED");
+      return false;
     }
   },[installServerBundle,mode,tournamentId]);
 
@@ -639,6 +645,25 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
     await loadWorkspace(false,true);
   },[loadWorkspace,locale]);
 
+  const onRatingsSaved=useCallback((profileId:string,ratings:{duprSingles:number;duprDoubles:number})=>{
+    const current=detailRef.current;
+    if(!current)return;
+    const next={...current,players:current.players.map(player=>player.id===profileId?{...player,...ratings}:player)};
+    // Update the participant card without loading the tournament after each edit.
+    // Keep the authoritative revision and competitive data pending until navigation.
+    detailRef.current=next;
+    setDetail(next);
+    ratingsRefreshPending.current=true;
+  },[]);
+  const onRatingsSaving=useCallback((saving:boolean)=>{
+    if(saving&&(operationsRef.current.length||ratingsNavigating.current)){
+      setError(text(locale,"Guardá o descartá los cambios locales antes de editar el DUPR.","Save or discard local changes before editing DUPR."));
+      return false;
+    }
+    ratingsSaving.current=saving;
+    return true;
+  },[locale]);
+
   const act:ActionRunner=async(fn,afterMutation,refreshMode="background")=>{
     if(operationsRef.current.length){
       setError(text(
@@ -696,6 +721,10 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
     "participants","categories","payments","teams","format","draw","settings","recovery",
   ]);
   const openTab=(target:Tab)=>{
+    if(ratingsSaving.current||ratingsNavigating.current){
+      setError(text(locale,"Esperá a que termine de guardarse el DUPR.","Wait until the DUPR has been saved."));
+      return;
+    }
     if(pendingCount>0&&serverMutationTabs.has(target)){
       setError(text(
         locale,
@@ -704,7 +733,21 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
       ));
       return;
     }
-    setTab(target);
+    const select=()=>{
+      setTab(target);
+      if(mode==="admin"){
+        const url=new URL(window.location.href);
+        url.searchParams.set("section",target);
+        window.history.replaceState({},"",url.toString());
+      }
+    };
+    if(target!=="participants"&&ratingsRefreshPending.current){
+      ratingsNavigating.current=true;
+      setBusy(true);
+      void loadWorkspace(false,true).then(ok=>{if(ok){ratingsRefreshPending.current=false;select();}}).finally(()=>{ratingsNavigating.current=false;setBusy(false);});
+      return;
+    }
+    select();
   };
 
   return <main className="tpw">
@@ -787,11 +830,6 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
           onSelect={(section) => {
             const target=section as Tab;
             openTab(target);
-            if (!(pendingCount>0 && serverMutationTabs.has(target))) {
-              const url=new URL(window.location.href);
-              url.searchParams.set("section",target);
-              window.history.replaceState({},"",url.toString());
-            }
           }}
           go={(path) => {
             if (pendingCount>0) {
@@ -830,6 +868,8 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
         categories={detail.categories}
         playerCategories={detail.playerCategories}
         onCompetitionChanged={reloadServer}
+        onRatingsSaved={onRatingsSaved}
+        onRatingsSaving={onRatingsSaving}
         openPayments={()=>openTab("payments")}
         manualRefreshOnly
       />}

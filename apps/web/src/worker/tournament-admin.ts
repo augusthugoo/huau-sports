@@ -1,6 +1,7 @@
 import { isValidCategoryDuprMax, categoryDuprMode } from "../CategoryDuprPolicy";
 import { normalizeAdminDuprId, MANUAL_DUPR_CONFLICT_SQL } from "../AdminProfileSafety";
 import { isAdminDuprRating } from "../AdminDuprRating";
+import { saveTournamentProfileRatings } from "./participant-ratings";
 import { syncManualProfileCharge } from "./payments";
 import { blocksLegacyPair, LEGACY_PAIR_UNREFERENCED_SQL } from "../PairEntryIntegrity";
 import {
@@ -3668,6 +3669,19 @@ export async function handleTournamentAdminApi(
     await env.HUAU_ASSETS.delete(`public/tournaments/${tournamentId}/participants.json`).catch(()=>undefined);
     const paymentSyncPending = !sourceUserId && !(await syncManualProfileCharge(env,tournamentId,profileId));
     return json({ok:true,player:{id:profileId,displayName},paymentSyncPending},{status:201});
+  }
+
+  const tournamentRatingsRoute = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/players\/([^/]+)\/dupr-ratings$/);
+  if (tournamentRatingsRoute && request.method === "PUT") {
+    const tournamentId=decodeURIComponent(tournamentRatingsRoute[1]!);
+    const profileId=decodeURIComponent(tournamentRatingsRoute[2]!);
+    const accessResult=await tournamentForAccess(tournamentId,request,env,access);
+    if(accessResult instanceof Response)return accessResult;
+    const body=await readJson<unknown>(request).catch(()=>null);
+    const result=await saveTournamentProfileRatings(env,tournamentId,profileId,body);
+    if(!result.ok)return json({ok:false,code:result.code},{status:result.status});
+    if(result.changed)await env.HUAU_ASSETS.delete(`public/tournaments/${tournamentId}/participants.json`).catch(()=>undefined);
+    return json(result);
   }
 
   const manualPaymentSyncRoute = url.pathname.match(/^\/api\/admin\/tournament-players\/([^/]+)\/payment-sync$/);
