@@ -19,3 +19,17 @@ export function formatAdminDuprRating(value: number | undefined): string {
   // An unexpected legacy value must not be silently rounded when editing another field.
   return isAdminDuprRating(value) ? value.toFixed(3) : String(value);
 }
+
+/** Unlike a player's rating, an empty maximum means unlimited; zero is invalid.
+ * Distinguish a blank limit from malformed input instead of silently clearing it. */
+export function parseAdminDuprMax(value: unknown): {ok:true;value:number|null}|{ok:false} {
+  if (typeof value !== "string") return {ok:false};
+  if (!value.trim()) return {ok:true,value:null};
+  const parsed = parseAdminDuprRating(value);
+  return parsed !== null && parsed > 0 ? {ok:true,value:parsed} : {ok:false};
+}
+
+export function formatAdminDuprMax(value: number | null | undefined): string {
+  if (value == null) return "";
+  return isAdminDuprRating(value) && value > 0 ? value.toFixed(3) : String(value);
+}

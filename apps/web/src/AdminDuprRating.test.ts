@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAdminDuprRating, isAdminDuprRating, parseAdminDuprRating } from "./AdminDuprRating";
+import { formatAdminDuprMax, formatAdminDuprRating, isAdminDuprRating, parseAdminDuprMax, parseAdminDuprRating } from "./AdminDuprRating";
 
 describe("administrative tournament DUPR", () => {
   it("preserves thousandths and accepts both decimal separators", () => {
@@ -19,5 +19,26 @@ describe("administrative tournament DUPR", () => {
     for (const value of [NaN, Infinity, null, "3.145", 8.001, 3.1451, -1]) expect(isAdminDuprRating(value)).toBe(false);
     for (const value of [0, 3.145, 3.415, 8]) expect(isAdminDuprRating(value)).toBe(true);
     expect(formatAdminDuprRating(3.1451)).toBe("3.1451");
+  });
+});
+
+
+describe("administrative DUPR maxima", () => {
+  it("stores exact limits without rounding or truncating", () => {
+    for (const value of ["3.30", "3.300", "3,30", "3,300"]) expect(parseAdminDuprMax(value)).toEqual({ok:true,value:3.3});
+    expect(parseAdminDuprMax("3.298")).toEqual({ok:true,value:3.298});
+    expect(formatAdminDuprMax(3.3)).toBe("3.300");
+    expect(parseAdminDuprMax(formatAdminDuprMax(3.3))).toEqual({ok:true,value:3.3});
+  });
+  it("keeps unlimited distinct from invalid limits", () => {
+    expect(parseAdminDuprMax("")).toEqual({ok:true,value:null});
+    expect(parseAdminDuprMax("  ")).toEqual({ok:true,value:null});
+    expect(formatAdminDuprMax(null)).toBe("");
+    for (const value of ["0", "0.000", "3.3001", "8.001", "3,3.0", "3e0", null, undefined]) {
+      expect(parseAdminDuprMax(value)).toEqual({ok:false});
+    }
+    expect(parseAdminDuprMax("0.001")).toEqual({ok:true,value:0.001});
+    expect(parseAdminDuprMax("8")).toEqual({ok:true,value:8});
+    expect(formatAdminDuprMax(3.3001)).toBe("3.3001");
   });
 });

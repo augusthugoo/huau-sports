@@ -3546,8 +3546,8 @@ export async function handleTournamentAdminApi(
     if (nextRegulationsText.length > 30000) return json({ok:false,code:"TOURNAMENT_REGULATIONS_TOO_LONG"},{status:400});
     const nextRegulationsVersion = nextRegulationsText === current.regulationsText ? current.regulationsVersion : current.regulationsVersion + 1;
     const nextDuprRequired = Object.prototype.hasOwnProperty.call(body,"duprRequired") ? (Number(body.duprRequired) ? 1 : 0) : current.duprRequired;
-    const nextDuprMax = Object.prototype.hasOwnProperty.call(body,"duprMax") ? (body.duprMax === null ? null : Number(body.duprMax)) : current.duprMax;
-    if (nextDuprMax !== null && (!Number.isFinite(nextDuprMax) || nextDuprMax <= 0 || nextDuprMax > 8)) return json({ok:false,code:"INVALID_DUPR_MAX"},{status:400});
+    const nextDuprMax = body.duprMax === undefined ? current.duprMax : body.duprMax;
+    if (!isValidCategoryDuprMax(nextDuprMax)) return json({ok:false,code:"INVALID_DUPR_MAX"},{status:400});
     const nextDuprAsOfDate = Object.prototype.hasOwnProperty.call(body,"duprAsOfDate") ? (body.duprAsOfDate ? String(body.duprAsOfDate) : null) : current.duprAsOfDate;
     const nextAllowNoDupr = Object.prototype.hasOwnProperty.call(body,"allowNoDupr") ? (Number(body.allowNoDupr) ? 1 : 0) : current.allowNoDupr;
     if (nextDuprAsOfDate && !/^\d{4}-\d{2}-\d{2}$/.test(nextDuprAsOfDate)) return json({ok:false,code:"INVALID_DUPR_AS_OF_DATE"},{status:400});
