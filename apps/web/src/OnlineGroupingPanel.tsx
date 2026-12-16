@@ -1,4 +1,5 @@
 import { AdminActionNotice } from "./AdminActionNotice";
+import { paymentTargetsFromResult, reconcilePaymentTargets } from "./PaymentSyncProtocol";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Locale } from "./i18n";
 
@@ -35,6 +36,7 @@ export function OnlineGroupingPanel({ tournamentId, registrations, locale, onCha
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [warning, setWarning] = useState("");
   const list = useMemo(() => registrations.filter(r => r.entryType !== "individual" && !["cancelled", "rejected", "waitlisted"].includes(r.status)), [registrations]);
   const source = list.find(r => r.categoryId === categoryId) ?? list[0];
   const selectedId = source?.categoryId ?? "";
@@ -84,15 +86,17 @@ export function OnlineGroupingPanel({ tournamentId, registrations, locale, onCha
       endpoint = path;
       body = { action: "join_entry", profileId: targetId, categoryId: selectedId, entryId: source.entryId };
     }
-    setBusy(true); setError(""); setMessage("");
+    setBusy(true);setError("");setMessage("");setWarning("");
     try {
       const response = await fetch(endpoint, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const result = await response.json() as { ok: boolean; code?: string };
       if (!response.ok || !result.ok) throw new Error(result.code ?? `HTTP_${response.status}`);
       setTargetId("");
-      setMessage(tr(locale, "Vínculo confirmado y publicado.", "Grouping confirmed and published."));
-      await fetchModel();
+      const targets = paymentTargetsFromResult(result) ?? (action === "add_manual" ? {registrationIds:[],manualProfileIds:[targetId]} : null);
+      if (targets && !(await reconcilePaymentTargets(targets))) setWarning(tr(locale,"Armado guardado; revisá el cobro de la persona incorporada.","Grouping saved; review the added person's charge."));
+      else setMessage(tr(locale, "Vínculo confirmado y publicado.", "Grouping confirmed and published."));
       onChange();
+      try { await fetchModel(); } catch { setWarning(tr(locale,"Armado guardado; actualizá la vista.","Grouping saved; refresh the view.")); }
     } catch (e) { setError(e instanceof Error ? e.message : "GROUPING_FAILED"); }
     finally { setBusy(false); }
   };
@@ -115,7 +119,7 @@ export function OnlineGroupingPanel({ tournamentId, registrations, locale, onCha
         {action === "create_team" ? <label><span>{tr(locale, "Nombre del equipo", "Team name")}</span><input value={teamName} onChange={(e: {target:{value:string}}) => setTeamName(e.target.value)} maxLength={90} placeholder={tr(locale, "Nombre del equipo", "Team name")}/></label> : <label><span>{tr(locale, "Seleccionar jugador o equipo", "Select player or team")}</span><select value={targetId} onChange={(e: {target:{value:string}}) => setTargetId(e.target.value)}><option value="">{tr(locale, "Elegí una opción", "Choose an option")}</option>{candidates.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
         <button type="button" className="light small" disabled={busy || !model || (action === "create_team" ? teamName.trim().length < 2 : !targetId)} onClick={() => void submit()}>{busy ? "…" : tr(locale, "Confirmar armado", "Confirm grouping")}</button>
       </>}
-      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={message}/>
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={message} warning={warning}/>
     </div>}
   </section>;
 }

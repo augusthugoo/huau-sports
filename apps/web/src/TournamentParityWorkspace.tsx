@@ -655,6 +655,14 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
     setDetail(next);
     ratingsRefreshPending.current=true;
   },[]);
+  const onDuprIdSaved=useCallback((profileId:string,duprId:string|null)=>{
+    const current=detailRef.current;
+    if(!current)return;
+    const next={...current,players:current.players.map(player=>player.id===profileId?{...player,duprId}:player)};
+    detailRef.current=next;
+    setDetail(next);
+    ratingsRefreshPending.current=true;
+  },[]);
   const onRatingsSaving=useCallback((saving:boolean)=>{
     if(saving&&(operationsRef.current.length||ratingsNavigating.current)){
       setError(text(locale,"Guardá o descartá los cambios locales antes de editar el DUPR.","Save or discard local changes before editing DUPR."));
@@ -869,6 +877,7 @@ export function TournamentParityWorkspace({organizationId,tournamentId,locale,go
         playerCategories={detail.playerCategories}
         onCompetitionChanged={reloadServer}
         onRatingsSaved={onRatingsSaved}
+        onDuprIdSaved={onDuprIdSaved}
         onRatingsSaving={onRatingsSaving}
         openPayments={()=>openTab("payments")}
         manualRefreshOnly

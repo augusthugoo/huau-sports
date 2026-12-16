@@ -2325,10 +2325,29 @@ async function cancelAllTournamentRegistrations(tournamentId: string, request: R
   return json({ ok: true, total: rows.results.length, cancelledNow, requestsCreated, requestsAlreadyPending });
 }
 
+async function cancellationPaymentTargets(env: Env, reg: RegistrationRow) {
+  const registrationIds = [reg.id];
+  const manualProfileIds: string[] = [];
+  if (reg.entryId) {
+    const rows = await env.HUAU_DB.prepare(`SELECT id FROM tournament_registrations WHERE entry_id=? AND status NOT IN ('cancelled','rejected')`).bind(reg.entryId).all<{id:string}>();
+    registrationIds.push(...rows.results.map(row => row.id));
+    const profiles = await env.HUAU_DB.prepare(
+      `SELECT DISTINCT p.id FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id
+       JOIN entry_members em ON em.organization_person_id=op.id
+       JOIN tournament_entries e ON e.id=em.entry_id
+       WHERE p.tournament_id=? AND e.id=? AND e.team_payment_mode='team_full' AND op.user_id IS NULL AND em.status IN ('accepted','manual')`,
+    ).bind(reg.tournamentId,reg.entryId).all<{id:string}>();
+    manualProfileIds.push(...profiles.results.map(row => row.id));
+  }
+  return { registrationIds:[...new Set(registrationIds)], manualProfileIds };
+}
+
 export async function cancelRegistrationForPaymentAdmin(env: Env, registrationId: string) {
   const reg = await registrationById(env, registrationId);
   if (!reg) throw new Error("REGISTRATION_NOT_FOUND");
+  const targets = await cancellationPaymentTargets(env,reg);
   await cancelRegistrationInternal(env, registrationId, reg.userId, true);
+  return targets;
 }
 
 type RegistrationViewerRow = {
@@ -2563,7 +2582,7 @@ async function hasRegistrationDuprException(env: Env, categoryId: string, userId
   return Boolean(row);
 }
 
-async function syncAdministrativeUserPayment(env: Env, tournamentId: string, userId: string, access: AccessHelpers): Promise<boolean> {
+export async function syncAdministrativeUserPayment(env: Env, tournamentId: string, userId: string, access: AccessHelpers): Promise<boolean> {
   if (!access.refreshOrganizerCourtesyOrder) return false;
   try {
     // Never rewrite an open user order already involved in an attempted payment.
@@ -2890,7 +2909,7 @@ async function adminCancelRegistration(registrationId: string, request: Request,
   if (!reg) return json({ ok: false, code: "REGISTRATION_NOT_FOUND" }, { status: 404 });
   const allowed = await adminAccess(reg.tournamentId, request, env, access);
   if ("response" in allowed) return allowed.response;
-  if (["cancelled", "rejected"].includes(reg.status)) return json({ ok: true });
+  if (["cancelled", "rejected"].includes(reg.status)) return json({ ok: true, paymentSyncTargets: { registrationIds:[reg.id], manualProfileIds:[] } });
 
   const financialOrder = await env.HUAU_DB.prepare(
     `SELECT po.status
@@ -2909,8 +2928,9 @@ async function adminCancelRegistration(registrationId: string, request: Request,
     return json({ ok: false, code: "REGISTRATION_HAS_PAYMENT" }, { status: 409 });
   }
 
+  const paymentSyncTargets = await cancellationPaymentTargets(env,reg);
   await cancelRegistrationInternal(env, registrationId, reg.userId, true);
-  return json({ ok: true });
+  return json({ ok: true, paymentSyncTargets });
 }
 
 async function adminPromote(registrationId: string, request: Request, env: Env, access: AccessHelpers) {
@@ -3008,7 +3028,7 @@ async function adminAdjustment(registrationId: string, request: Request, env: En
       return json({ ok: true, paymentSyncPending: true });
     }
   }
-  return json({ ok: true });
+  return json({ ok: true, ...(organizerMode ? {} : { paymentSyncTargets: { registrationIds:[reg.id], manualProfileIds:[] } }) });
 }
 
 /** D.2 — Administrative grouping for existing online registrations.
@@ -3207,7 +3227,7 @@ async function adminOnlineGrouping(
   await recalcPersonalRegistration(env, source.id);
   await recalcCompetitiveEntry(env, team.id);
   await invalidatePublicParticipantsSnapshot(env, tournamentId);
-  return json({ ok: true, entryId: team.id, action });
+  return json({ ok: true, entryId: team.id, action, ...(coveredBy ? { paymentSyncTargets: { registrationIds:[source.id], manualProfileIds:[] } } : {}) });
 }
 
 export async function handleRegistrationApi(request: Request, env: Env, access: AccessHelpers): Promise<Response | null> {

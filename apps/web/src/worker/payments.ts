@@ -6,7 +6,8 @@ import {
   resolveTeamIndividualPrice,
   type TeamAdditionalParticipationMode,
 } from "@huau/core";
-import { cancelRegistrationForPaymentAdmin, recalcCompetitiveEntry, repairOnlineIndividualCompetitiveEntries } from "./registration";
+import { cancelRegistrationForPaymentAdmin, recalcCompetitiveEntry, syncAdministrativeUserPayment } from "./registration";
+import { parsePaymentSyncRequest, reconcilePaymentPage, summarizePaymentOrders, indexPaymentDetails, type PaymentSyncCursor } from "../PaymentSyncProtocol";
 import { sendTransactionalEmailOnce } from "./email";
 import { hasTournamentOrganizerAccess } from "./tournament-organizer";
 
@@ -624,39 +625,54 @@ async function refreshManualProfilePaymentStatus(env: Env, profileId: string) {
     `SELECT COUNT(*) as count FROM payment_orders
       WHERE payer_kind='manual_profile' AND payer_profile_id=? AND status IN ('draft','awaiting_payment','pending_review')`,
   ).bind(profileId).first<{ count: number }>();
-  await env.HUAU_DB.prepare(`UPDATE tournament_player_profiles SET payment_status=?,updated_at=?,version=version+1 WHERE id=?`)
-    .bind(Number(outstanding?.count ?? 0) === 0 ? "paid" : "pending", now(), profileId).run();
+  const status = Number(outstanding?.count ?? 0) === 0 ? "paid" : "pending";
+  await env.HUAU_DB.prepare(`UPDATE tournament_player_profiles SET payment_status=?,updated_at=?,version=version+1 WHERE id=? AND payment_status IS NOT ?`)
+    .bind(status, now(), profileId, status).run();
 }
 
-async function syncTournamentOrders(env: Env, tournamentId: string) {
-  const tournament = await tournamentById(env, tournamentId);
-  if (!tournament) return;
-  const users = await env.HUAU_DB.prepare(
-    `SELECT DISTINCT userId FROM (
-       SELECT user_id as userId
-         FROM tournament_registrations
-        WHERE tournament_id=? AND status NOT IN ('cancelled','rejected')
-       UNION
-       SELECT payer_user_id as userId
-         FROM payment_orders
-        WHERE tournament_id=? AND payer_kind='user' AND payer_user_id IS NOT NULL
-          AND status IN ('draft','awaiting_payment')
-     )`,
-  ).bind(tournamentId, tournamentId).all<{ userId: string }>();
-  for (const item of users.results) await syncUserOrder(env, tournamentId, item.userId);
-  const profiles = await env.HUAU_DB.prepare(
-    `SELECT DISTINCT id FROM (
-       SELECT id
-         FROM tournament_player_profiles
-        WHERE tournament_id=?
-       UNION
-       SELECT payer_profile_id as id
-         FROM payment_orders
-        WHERE tournament_id=? AND payer_kind='manual_profile' AND payer_profile_id IS NOT NULL
-          AND status IN ('draft','awaiting_payment')
-     )`,
-  ).bind(tournamentId, tournamentId).all<{ id: string }>();
-  for (const profile of profiles.results) await syncManualProfileOrder(env, tournament, profile.id);
+/** Select the next payer by key, never materialize or mutate the entire tournament. */
+async function nextTournamentPaymentPayer(env: Env, tournamentId: string, cursor: PaymentSyncCursor | null): Promise<PaymentSyncCursor | null> {
+  if (!cursor || cursor.kind === "user") {
+    const after = cursor?.id ?? "";
+    const user = await env.HUAU_DB.prepare(
+      `SELECT id FROM (
+        SELECT user_id AS id FROM tournament_registrations
+         WHERE tournament_id=? AND user_id>? AND status NOT IN ('cancelled','rejected')
+        UNION
+        SELECT payer_user_id AS id FROM payment_orders
+         WHERE tournament_id=? AND payer_kind='user' AND payer_user_id>? AND status IN ('draft','awaiting_payment')
+      ) ORDER BY id LIMIT 1`,
+    ).bind(tournamentId,after,tournamentId,after).first<{ id: string }>();
+    if (user) return { kind: "user", id: user.id };
+  }
+  const after = cursor?.kind === "manual_profile" ? cursor.id : "";
+  const profile = await env.HUAU_DB.prepare(
+    `SELECT id FROM (
+      SELECT p.id FROM tournament_player_profiles p WHERE p.tournament_id=? AND p.id>?
+        AND EXISTS (SELECT 1 FROM tournament_player_categories pc WHERE pc.player_profile_id=p.id)
+      UNION
+      SELECT payer_profile_id AS id FROM payment_orders
+       WHERE tournament_id=? AND payer_kind='manual_profile' AND payer_profile_id>? AND status IN ('draft','awaiting_payment')
+    ) ORDER BY id LIMIT 1`,
+  ).bind(tournamentId,after,tournamentId,after).first<{ id: string }>();
+  return profile ? { kind: "manual_profile", id: profile.id } : null;
+}
+
+/** Keep worst-case statement counts conservative on the explicit maintenance route.
+ * Protected or unusually large payers are deferred, never silently altered. */
+async function reconcileTournamentPaymentPayer(env: Env, tournamentId: string, payer: PaymentSyncCursor, access: AccessHelpers) {
+  try {
+    const count = payer.kind === "user"
+      ? await env.HUAU_DB.prepare(`SELECT COUNT(*) AS count FROM tournament_registrations WHERE tournament_id=? AND user_id=? AND status NOT IN ('cancelled','rejected')`).bind(tournamentId,payer.id).first<{count:number}>()
+      : await env.HUAU_DB.prepare(`SELECT COUNT(*) AS count FROM tournament_player_categories pc JOIN tournament_player_profiles p ON p.id=pc.player_profile_id WHERE p.tournament_id=? AND p.id=?`).bind(tournamentId,payer.id).first<{count:number}>();
+    if (Number(count?.count ?? 0) > (payer.kind === "user" ? 20 : 6)) return false;
+    return payer.kind === "user"
+      ? await syncAdministrativeUserPayment(env,tournamentId,payer.id,{...access,refreshOrganizerCourtesyOrder})
+      : await syncManualProfileCharge(env,tournamentId,payer.id);
+  } catch (error) {
+    console.error("HUAU payment maintenance payer deferred", error);
+    return false;
+  }
 }
 
 async function syncMyOrders(request: Request, env: Env, access: AccessHelpers) {
@@ -733,11 +749,14 @@ async function detailedOrders(env: Env, whereSql: string, values: unknown[]) {
   ] as const));
   const settingsByTournament=new Map(settingsPairs);
 
+  const itemsById = indexPaymentDetails(itemRows);
+  const attemptsById = indexPaymentDetails(attemptRows);
+  const refundsById = indexPaymentDetails(refundRows);
   return orderRows.map(order=>({
     ...order,
-    items:itemRows.filter(item=>item.orderId===order.id),
-    attempts:attemptRows.filter(attempt=>attempt.orderId===order.id),
-    refunds:refundRows.filter(refund=>refund.orderId===order.id),
+    items:itemsById.get(order.id) ?? [],
+    attempts:attemptsById.get(order.id) ?? [],
+    refunds:refundsById.get(order.id) ?? [],
     settings:settingsByTournament.get(order.tournamentId)!,
   }));
 }
@@ -1198,28 +1217,46 @@ async function adminPayments(tournamentId: string, request: Request, env: Env, a
             pr.note,pr.created_at as createdAt,pr.completed_at as completedAt,po.payer_name as payerName
        FROM payment_refunds pr JOIN payment_orders po ON po.id=pr.order_id WHERE po.tournament_id=? ORDER BY CASE pr.status WHEN 'pending' THEN 0 ELSE 1 END,pr.created_at DESC`,
   ).bind(tournamentId).all();
-  const summary = orders.reduce((acc, order) => {
-    if (!["refunded", "cancelled"].includes(order.status)) acc.expectedMinor += order.totalAmountMinor;
-    acc.paidMinor += Math.max(0, order.amountPaidMinor - order.amountRefundedMinor);
-    acc.refundedMinor += order.amountRefundedMinor;
-    if (order.status === "pending_review") acc.reviewMinor += order.totalAmountMinor;
-    if (["draft", "awaiting_payment"].includes(order.status)) acc.pendingMinor += order.totalAmountMinor;
-    return acc;
-  }, { expectedMinor: 0, paidMinor: 0, refundedMinor: 0, reviewMinor: 0, pendingMinor: 0 });
+  const summary = summarizePaymentOrders(orders);
   return json({ ok: true, settings, accounts: accounts.results, orders, cancellations: cancellations.results, refunds: refunds.results, summary, mercadoPagoConfigured: Boolean(env.MERCADO_PAGO_CLIENT_ID && env.MERCADO_PAGO_CLIENT_SECRET && env.MERCADO_PAGO_WEBHOOK_SECRET && env.PAYMENT_ENCRYPTION_KEY) });
+}
+
+async function adminPaymentOrder(orderId: string, request: Request, env: Env, access: AccessHelpers) {
+  const row = await orderById(env,orderId);
+  if (!row) return json({ok:false,code:"PAYMENT_ORDER_NOT_FOUND"},{status:404});
+  const allowed = await requireAdmin(row.tournamentId,request,env,access);
+  if ("response" in allowed) return allowed.response;
+  const orders = await detailedOrders(env,`WHERE po.id=? AND po.tournament_id=? AND po.status<>'cancelled'`,[orderId,row.tournamentId]);
+  return json({ok:true,order:orders[0] ?? null});
 }
 
 async function adminSync(tournamentId: string, request: Request, env: Env, access: AccessHelpers) {
   const allowed = await requireAdmin(tournamentId, request, env, access);
   if ("response" in allowed) return allowed.response;
-  await syncTournamentOrders(env, tournamentId);
-  const repair = await repairOnlineIndividualCompetitiveEntries(env, tournamentId);
-  if (repair.registrationStatusesRepaired || repair.competitiveEntriesRepaired || repair.duplicatesRemoved) {
-    await env.HUAU_DB.prepare(
-      `UPDATE tournaments SET working_revision=working_revision+1,updated_at=? WHERE id=?`,
-    ).bind(now(), tournamentId).run();
-  }
-  return json({ ok: true, repair });
+  const body = parsePaymentSyncRequest(await request.json().catch(() => null));
+  if (!body) return json({ ok: false, code: "PAYMENT_SYNC_EXPLICIT_REQUIRED" }, { status: 409 });
+  const payer = await nextTournamentPaymentPayer(env,tournamentId,body.cursor);
+  return json(await reconcilePaymentPage(payer, item => reconcileTournamentPaymentPayer(env,tournamentId,item,access)));
+}
+
+async function adminSyncOrder(orderId: string, request: Request, env: Env, access: AccessHelpers) {
+  const row = await orderById(env,orderId);
+  if (!row) return json({ok:false,code:"PAYMENT_ORDER_NOT_FOUND"},{status:404});
+  const allowed = await requireAdmin(row.tournamentId,request,env,access);
+  if ("response" in allowed) return allowed.response;
+  const id = row.payerKind === "user" ? row.payerUserId : row.payerProfileId;
+  if (!id) return json({ok:true,paymentSyncPending:true});
+  const synced = await reconcileTournamentPaymentPayer(env,row.tournamentId,{kind:row.payerKind,id},access);
+  return json({ok:true,paymentSyncPending:!synced});
+}
+
+async function adminSyncRegistration(registrationId: string, request: Request, env: Env, access: AccessHelpers) {
+  const row = await env.HUAU_DB.prepare(`SELECT tournament_id AS tournamentId,user_id AS userId FROM tournament_registrations WHERE id=?`).bind(registrationId).first<{tournamentId:string;userId:string}>();
+  if (!row) return json({ok:false,code:"REGISTRATION_NOT_FOUND"},{status:404});
+  const allowed = await requireAdmin(row.tournamentId,request,env,access);
+  if ("response" in allowed) return allowed.response;
+  const synced = await reconcileTournamentPaymentPayer(env,row.tournamentId,{kind:"user",id:row.userId},access);
+  return json({ok:true,paymentSyncPending:!synced});
 }
 
 async function updatePaymentSettings(tournamentId: string, request: Request, env: Env, access: AccessHelpers) {
@@ -1625,7 +1662,7 @@ async function reviewCancellation(requestId: string, request: Request, env: Env,
   if (refundAmount > 0 && refundMethod && !["mercado_pago", "bank_transfer", "cash", "other"].includes(refundMethod)) return json({ ok: false, code: "REFUND_METHOD_INVALID" }, { status: 400 });
   const order = await findOrderCoveringRegistration(env, row.registrationId);
   if (refundAmount > 0 && !order) return json({ ok: false, code: "PAYMENT_ORDER_NOT_FOUND" }, { status: 409 });
-  await cancelRegistrationForPaymentAdmin(env, row.registrationId);
+  const paymentSyncTargets = await cancelRegistrationForPaymentAdmin(env, row.registrationId);
   const statements: D1PreparedStatement[] = [
     env.HUAU_DB.prepare(`UPDATE registration_cancellation_requests SET status='approved',refund_amount_minor=?,admin_note=?,reviewed_by_user_id=?,reviewed_at=?,updated_at=? WHERE id=?`)
       .bind(refundAmount, clean(body.note), allowed.user.id, stamp, stamp, row.id),
@@ -1640,7 +1677,7 @@ async function reviewCancellation(requestId: string, request: Request, env: Env,
   }
   await env.HUAU_DB.batch(statements);
   await addEvent(env, { tournamentId: row.tournamentId, orderId: order?.id ?? null, eventType: "cancellation.approved", actorUserId: allowed.user.id, summary: refundAmount > 0 ? "Cancelación aprobada con devolución pendiente" : "Cancelación aprobada sin devolución", metadata: { registrationId: row.registrationId, refundAmountMinor: refundAmount, refundId } });
-  return json({ ok: true, refundId });
+  return json({ ok: true, refundId, paymentSyncTargets });
 }
 
 
@@ -1729,10 +1766,16 @@ export async function handlePaymentApi(request: Request, env: Env, access: Acces
   const admin = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/payments$/);
   if (admin && request.method === "GET") return adminPayments(decodeURIComponent(admin[1]!), request, env, access);
   if (admin && request.method === "PUT") return updatePaymentSettings(decodeURIComponent(admin[1]!), request, env, access);
+  const registrationSync = url.pathname.match(/^\/api\/admin\/registrations\/([^/]+)\/payment-sync$/);
+  if (registrationSync && request.method === "POST") return adminSyncRegistration(decodeURIComponent(registrationSync[1]!),request,env,access);
   const sync = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/payments\/sync$/);
   if (sync && request.method === "POST") return adminSync(decodeURIComponent(sync[1]!), request, env, access);
   const connect = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/payments\/mercado-pago\/connect$/);
   if (connect && request.method === "POST") return connectMercadoPago(decodeURIComponent(connect[1]!), request, env, access);
+  const adminOrderSync = url.pathname.match(/^\/api\/admin\/payment-orders\/([^/]+)\/payment-sync$/);
+  if (adminOrderSync && request.method === "POST") return adminSyncOrder(decodeURIComponent(adminOrderSync[1]!),request,env,access);
+  const adminOrder = url.pathname.match(/^\/api\/admin\/payment-orders\/([^/]+)$/);
+  if (adminOrder && request.method === "GET") return adminPaymentOrder(decodeURIComponent(adminOrder[1]!),request,env,access);
   const markPaid = url.pathname.match(/^\/api\/admin\/payment-orders\/([^/]+)\/mark-paid$/);
   if (markPaid && request.method === "POST") return adminMarkPaid(decodeURIComponent(markPaid[1]!), request, env, access);
   const adminProof = url.pathname.match(/^\/api\/admin\/payment-orders\/([^/]+)\/transfer-proof$/);

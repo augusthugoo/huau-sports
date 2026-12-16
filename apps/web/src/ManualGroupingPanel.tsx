@@ -1,4 +1,5 @@
 import { AdminActionNotice } from "./AdminActionNotice";
+import { paymentTargetsFromResult, reconcilePaymentTargets } from "./PaymentSyncProtocol";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Locale } from "./i18n";
 
@@ -25,6 +26,7 @@ export function ManualGroupingPanel({ tournamentId, profileId, categories, assig
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [warning, setWarning] = useState("");
   const path = `/api/admin/tournaments/${encodeURIComponent(tournamentId)}/manual-management`;
   const assigned = useMemo(() => categories.filter(c => c.entryType !== "individual" && assignments.some(a => a.playerProfileId === profileId && a.categoryId === c.id)),[assignments,categories,profileId]);
   const selected = assigned.find(c => c.id === categoryId) ?? assigned[0];
@@ -48,12 +50,17 @@ export function ManualGroupingPanel({ tournamentId, profileId, categories, assig
   useEffect(() => { if(open)void get().catch(e=>setError(e instanceof Error?e.message:"LOAD_FAILED")); },[open,get]);
   const action = async (body:Record<string,unknown>) => {
     if (!window.confirm(tr(locale,"Confirmá que los jugadores involucrados aceptaron este armado.","Confirm the players agreed to this pairing/roster."))) return;
-    setBusy(true);setError("");setMessage("");
+    setBusy(true);setError("");setMessage("");setWarning("");
     try {
       const response=await fetch(path,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
       const result=await response.json() as {ok:boolean;code?:string};
       if(!response.ok||!result.ok)throw new Error(result.code||`HTTP_${response.status}`);
-      setMessage(tr(locale,"Cambio aplicado.","Change applied."));setTargetId("");await get();onChange();
+      // Team-full coverage can change the manual player's charge. No other payer is scanned.
+      const targets = paymentTargetsFromResult(result) ?? ((body.action === "join_entry" || (body.action === "resolve_request" && body.decision === "approve")) ? {registrationIds:[],manualProfileIds:[profileId]} : null);
+      if (targets && !(await reconcilePaymentTargets(targets))) setWarning(tr(locale,"Armado guardado; revisá el cobro de esta persona.","Grouping saved; review this person's charge."));
+      else setMessage(tr(locale,"Cambio aplicado.","Change applied."));
+      setTargetId("");onChange();
+      try { await get(); } catch { setWarning(tr(locale,"Armado guardado; actualizá la vista.","Grouping saved; refresh the view.")); }
     }catch(e){setError(e instanceof Error?e.message:"MANUAL_GROUPING_FAILED");}
     finally{setBusy(false);}
   };
@@ -71,7 +78,7 @@ export function ManualGroupingPanel({ tournamentId, profileId, categories, assig
         <button type="button" className="light small" disabled={busy||!selectedId||(effectiveOperation==="create_team"?!teamName.trim():!targetId)||(effectiveOperation==="add_online"&&!teamId)} onClick={()=>void action({action: effectiveOperation,profileId,categoryId:selectedId,...(effectiveOperation==="create_team"?{teamName}:effectiveOperation==="join_entry"?{entryId:targetId}:effectiveOperation==="add_online"?{entryId:teamId,targetRegistrationId:targetId}:effectiveOperation==="pair_manual"?{targetProfileId:targetId}:{targetRegistrationId:targetId})})}>{busy?"…":tr(locale,"Confirmar armado","Confirm grouping")}</button>
       </>}
       {data?.requests.filter(r=>r.profileId===profileId).map(r=><div key={r.id} className="panel" style={{padding:10}}><strong>{tr(locale,"Solicitud de incorporación","Join request")}</strong><p>{r.requestedBy}{r.teamName?` · ${r.teamName}`:""}</p><div className="form-actions"><button className="light small" disabled={busy} onClick={()=>void action({action:"resolve_request",requestId:r.id,decision:"approve"})}>{tr(locale,"Aprobar","Approve")}</button><button className="ghost small" disabled={busy} onClick={()=>void action({action:"resolve_request",requestId:r.id,decision:"reject"})}>{tr(locale,"Rechazar","Reject")}</button></div></div>)}
-      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={message}/>
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={message} warning={warning}/>
     </div>}
   </section>;
 }

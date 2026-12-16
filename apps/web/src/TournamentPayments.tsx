@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminActionNotice } from "./AdminActionNotice";
+import { paymentTargetsFromResult, reconcilePaymentTargets, runPaymentSync, replacePaymentOrder, summarizePaymentOrders, type PaymentSyncPage } from "./PaymentSyncProtocol";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
 
@@ -111,13 +112,17 @@ const unixInput = (value: FormDataEntryValue | null) => typeof value === "string
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, headers: { "content-type": "application/json", ...init?.headers } });
-  const payload = await response.json() as T & { code?: string; message?: string };
+  let payload: T & { code?: string; message?: string };
+  try { payload = await response.json() as typeof payload; }
+  catch { throw new Error(`HTTP_${response.status}_NON_JSON`); }
   if (!response.ok) throw new Error(payload.message || payload.code || `HTTP_${response.status}`);
   return payload;
 }
 async function upload<T>(path: string, form: FormData): Promise<T> {
   const response = await fetch(path, { method: "POST", body: form });
-  const payload = await response.json() as T & { code?: string; message?: string };
+  let payload: T & { code?: string; message?: string };
+  try { payload = await response.json() as typeof payload; }
+  catch { throw new Error(`HTTP_${response.status}_NON_JSON`); }
   if (!response.ok) throw new Error(payload.message || payload.code || `HTTP_${response.status}`);
   return payload;
 }
@@ -219,31 +224,76 @@ export function TournamentPaymentsAdmin({ tournamentId, locale, manualRefreshOnl
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  const load = useCallback(async (sync = false) => {
-    try {
-      if (sync) await api(`/api/admin/tournaments/${tournamentId}/payments/sync`, { method: "POST", body: "{}" });
-      setData(await api<AdminPayload>(`/api/admin/tournaments/${tournamentId}/payments`)); setError("");
-    } catch (e) { setError(e instanceof Error ? e.message : "PAYMENTS_ERROR"); }
+  const [warning, setWarning] = useState("");
+  const [syncProgress,setSyncProgress] = useState("");
+  const actionInFlight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, [tournamentId]);
+
+  const readPayments = useCallback(async () => {
+    const result = await api<AdminPayload>(`/api/admin/tournaments/${tournamentId}/payments`);
+    if (mounted.current) setData(result);
   }, [tournamentId]);
-  useEffect(() => { if (!manualRefreshOnly) void load(true); }, [load, manualRefreshOnly]);
 
-  const refreshTimer = useRef<number | null>(null);
-  const scheduleRefresh = useCallback(() => {
-    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-    refreshTimer.current = window.setTimeout(() => {
-      refreshTimer.current = null;
-      void load(true);
-    }, 180);
-  }, [load]);
-  useEffect(() => () => {
-    if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-  }, []);
+  const load = useCallback(async () => {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
+    setBusy("load"); setError(""); setNotice(""); setWarning("");
+    try { await readPayments(); }
+    catch (e) { setError(e instanceof Error ? e.message : "PAYMENTS_ERROR"); }
+    finally { actionInFlight.current = false; setBusy(""); }
+  }, [readPayments]);
+  useEffect(() => { if (!manualRefreshOnly) void load(); }, [load, manualRefreshOnly]);
 
-  const act = async (key: string, fn: () => Promise<unknown>, message = "") => {
-    setBusy(key); setError(""); setNotice("");
-    try { await fn(); if (message) setNotice(message); scheduleRefresh(); }
-    catch (e) { setError(e instanceof Error ? e.message : "PAYMENT_ERROR"); }
-    finally { setBusy(""); }
+  const readOrder = async (orderId: string) => {
+    const result = await api<{ok:true;order:PaymentOrder|null}>(`/api/admin/payment-orders/${encodeURIComponent(orderId)}`);
+    if (mounted.current) setData(current => {
+      if (!current) return current;
+      const orders = replacePaymentOrder(current.orders,result.order,orderId);
+      return {...current,orders,summary:summarizePaymentOrders(orders)};
+    });
+  };
+
+  const act = async (key: string, fn: () => Promise<unknown>, message = "", orderId?: string, reconcileOrder = false) => {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
+    setBusy(key); setError(""); setNotice(""); setWarning("");
+    try {
+      const result = await fn();
+      const targets = paymentTargetsFromResult(result);
+      let pending = targets ? !(await reconcilePaymentTargets(targets)) : false;
+      if (reconcileOrder && orderId) {
+        try {
+          const synced = await api<{ok:true;paymentSyncPending:boolean}>(`/api/admin/payment-orders/${encodeURIComponent(orderId)}/payment-sync`,{method:"POST",body:"{}"});
+          pending ||= synced.paymentSyncPending;
+        } catch { pending = true; }
+      }
+      if (pending) setWarning(tr(locale,"Operación guardada; quedaron cobros para revisar.","Action saved; some charges need review."));
+      else if (message) setNotice(message);
+      // A failed read is not a failed write. Do not ask the user to repeat the payment.
+      try { if (orderId && !reconcileOrder) await readOrder(orderId); else await readPayments(); }
+      catch { setWarning(tr(locale, pending ? "Operación guardada; quedan cobros para revisar y no se pudo actualizar la vista." : "Operación guardada. No se pudo actualizar la vista; actualizá pagos antes de repetir.", pending ? "Action saved; charges need review and the view could not be refreshed." : "Action saved. Could not refresh payments; reload before repeating.")); }
+    } catch (e) { setError(e instanceof Error ? e.message : "PAYMENT_ERROR"); }
+    finally { actionInFlight.current = false; setBusy(""); }
+  };
+
+  const synchronize = async () => {
+    if (actionInFlight.current || !window.confirm(tr(locale,"¿Reconciliar todos los cobros pendientes? Es un mantenimiento excepcional, persona por persona. No se alterarán pagos protegidos.","Reconcile all outstanding charges? This is exceptional maintenance, one payer at a time. Protected payments are not changed."))) return;
+    actionInFlight.current = true;
+    setBusy("sync");setError("");setNotice("");setWarning("");setSyncProgress("");
+    try {
+      const result = await runPaymentSync(
+        cursor => api<PaymentSyncPage>(`/api/admin/tournaments/${tournamentId}/payments/sync`,{method:"POST",body:JSON.stringify({mode:"explicit_v1",cursor})}),
+        () => mounted.current,
+        (processed,deferred) => setSyncProgress(tr(locale,`${processed} revisados · ${deferred} pendientes`,`${processed} reviewed · ${deferred} deferred`)),
+      );
+      if (!result.complete) return;
+      if (result.deferred) setWarning(tr(locale,`Reconciliación terminada con ${result.deferred} cobros pendientes de revisión. No se modificaron los protegidos.`,`Reconciliation finished with ${result.deferred} charges requiring review. Protected charges were not changed.`));
+      else setNotice(tr(locale,"Reconciliación de cobros terminada.","Charge reconciliation completed."));
+      try { await readPayments(); }
+      catch { setWarning(tr(locale,"Reconciliación terminada; no se pudo actualizar la vista.","Reconciliation completed; could not refresh the view.")); }
+    } catch { setWarning(tr(locale,"Reconciliación interrumpida. Los pasos completados se conservaron. Actualizá la vista antes de reintentar.","Reconciliation interrupted. Completed steps are preserved. Refresh before retrying.")); }
+    finally { actionInFlight.current = false; setBusy("");setSyncProgress(""); }
   };
 
   const saveSettings = (event: FormEvent<HTMLFormElement>) => {
@@ -261,21 +311,21 @@ export function TournamentPaymentsAdmin({ tournamentId, locale, manualRefreshOnl
     if (reference === undefined) return;
     const note = window.prompt(tr(locale, "Nota (opcional)", "Note (optional)")) ?? undefined;
     if (note === undefined) return;
-    void act(order.id, () => api(`/api/admin/payment-orders/${order.id}/mark-paid`, { method: "POST", body: JSON.stringify({ method, reference, note }) }), tr(locale, "Pago registrado.", "Payment recorded."));
+    void act(order.id, () => api(`/api/admin/payment-orders/${order.id}/mark-paid`, { method: "POST", body: JSON.stringify({ method, reference, note }) }), tr(locale, "Pago registrado.", "Payment recorded."), order.id);
   };
-  const reviewAttempt = (attempt: Attempt, decision: "approve" | "reject") => {
+  const reviewAttempt = (orderId: string, attempt: Attempt, decision: "approve" | "reject") => {
     const note = decision === "reject" ? window.prompt(tr(locale, "Motivo del rechazo", "Rejection reason")) : "";
     if (decision === "reject" && note === null) return;
-    void act(attempt.id, () => api(`/api/admin/payment-attempts/${attempt.id}/review`, { method: "POST", body: JSON.stringify({ decision, note }) }), tr(locale, "Revisión guardada.", "Review saved."));
+    void act(attempt.id, () => api(`/api/admin/payment-attempts/${attempt.id}/review`, { method: "POST", body: JSON.stringify({ decision, note }) }), tr(locale, "Revisión guardada.", "Review saved."), orderId, decision === "reject");
   };
-  const reverse = (attempt: Attempt) => {
+  const reverse = (orderId: string, attempt: Attempt) => {
     const note = window.prompt(tr(locale, "Motivo para revertir el cobro", "Reason to reverse the payment"));
     if (note === null) return;
-    void act(attempt.id, () => api(`/api/admin/payment-attempts/${attempt.id}/reverse`, { method: "POST", body: JSON.stringify({ note }) }), tr(locale, "Cobro revertido.", "Payment reversed."));
+    void act(attempt.id, () => api(`/api/admin/payment-attempts/${attempt.id}/reverse`, { method: "POST", body: JSON.stringify({ note }) }), tr(locale, "Cobro revertido.", "Payment reversed."), orderId, true);
   };
   const adminProof = (order: PaymentOrder, event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = new FormData(event.currentTarget);
-    void act(order.id, () => upload(`/api/admin/payment-orders/${order.id}/transfer-proof`, form), tr(locale, "Comprobante cargado.", "Proof uploaded."));
+    void act(order.id, () => upload(`/api/admin/payment-orders/${order.id}/transfer-proof`, form), tr(locale, "Comprobante cargado.", "Proof uploaded."), order.id);
   };
   const connectMp = () => void act("mp-connect", async () => {
     const result = await api<{ ok: true; authorizationUrl: string }>(`/api/admin/tournaments/${tournamentId}/payments/mercado-pago/connect`, { method: "POST", body: "{}" });
@@ -324,23 +374,23 @@ export function TournamentPaymentsAdmin({ tournamentId, locale, manualRefreshOnl
     review: data.orders.filter((o) => o.status === "pending_review"), pending: data.orders.filter((o) => ["draft", "awaiting_payment"].includes(o.status)), settled: data.orders.filter((o) => ["paid", "partially_refunded", "refunded"].includes(o.status)),
   } : { review: [], pending: [], settled: [] }, [data]);
 
-  if (!data) return <section className="panel"><h2>{tr(locale, "Pagos", "Payments")}</h2>{error ? <div className="error-box">{error}</div> : manualRefreshOnly ? <><p>{tr(locale, "Los cobros se cargan bajo demanda para no consultar D1 al navegar.", "Payments load on demand so tab navigation does not query D1.")}</p><button className="light small" disabled={busy !== ""} onClick={() => void load(false)}>{tr(locale, "Cargar pagos", "Load payments")}</button></> : <p>{tr(locale, "Cargando…", "Loading…")}</p>}</section>;
+  if (!data) return <section className="panel"><h2>{tr(locale, "Pagos", "Payments")}</h2>{error ? <><div className="error-box">{error}</div><button className="ghost" onClick={() => void load()} disabled={busy !== ""}>{tr(locale,"Reintentar carga","Retry load")}</button></> : manualRefreshOnly ? <><p>{tr(locale, "Los cobros se cargan bajo demanda para no consultar D1 al navegar.", "Payments load on demand so tab navigation does not query D1.")}</p><button className="light small" disabled={busy !== ""} onClick={() => void load()}>{tr(locale, "Cargar pagos", "Load payments")}</button></> : <p>{tr(locale, "Cargando…", "Loading…")}</p>}</section>;
   const settings = data.settings;
   const renderOrder = (order: PaymentOrder) => {
     const submitted = order.attempts.find((a) => a.status === "submitted");
     const approvedManual = order.attempts.find((a) => a.status === "approved" && (a.method === "bank_transfer" || a.method === "cash"));
     return <article className="payment-admin-order" key={order.id}><div className="payment-order-head"><div><strong>{order.payerName}</strong><span>{order.payerEmail || (order.payerKind === "manual_profile" ? tr(locale, "Jugador cargado manualmente", "Manual player") : "")}</span></div><div><StatusPill status={order.status} locale={locale}/><strong>{money(order.totalAmountMinor, order.currency)}</strong></div></div><div className="payment-admin-items">{order.items.map((i) => <span key={i.id}>{i.label}</span>)}</div><div className="payment-admin-actions">
       {submitted?.proofId && <a className="ghost small" target="_blank" rel="noreferrer" href={`/api/payment-proofs/${submitted.proofId}`}>{tr(locale, "Ver comprobante", "View proof")}</a>}
-      {submitted && <><button className="light small" disabled={busy === submitted.id} onClick={() => reviewAttempt(submitted, "approve")}>{tr(locale, "Aprobar", "Approve")}</button><button className="ghost small" disabled={busy === submitted.id} onClick={() => reviewAttempt(submitted, "reject")}>{tr(locale, "Rechazar", "Reject")}</button></>}
+      {submitted && <><button className="light small" disabled={busy === submitted.id} onClick={() => reviewAttempt(order.id, submitted, "approve")}>{tr(locale, "Aprobar", "Approve")}</button><button className="ghost small" disabled={busy === submitted.id} onClick={() => reviewAttempt(order.id, submitted, "reject")}>{tr(locale, "Rechazar", "Reject")}</button></>}
       {["draft", "awaiting_payment", "pending_review"].includes(order.status) && <><button className="ghost small" disabled={busy === order.id || !settings.bankTransferEnabled} onClick={() => markPaid(order, "bank_transfer")}>{tr(locale, "Marcar transferencia cobrada", "Mark transfer paid")}</button><button className="ghost small" disabled={busy === order.id || !settings.cashEnabled} onClick={() => markPaid(order, "cash")}>{tr(locale, "Marcar efectivo cobrado", "Mark cash paid")}</button></>}
-      {approvedManual && order.status === "paid" && <button className="ghost small" disabled={busy === approvedManual.id} onClick={() => reverse(approvedManual)}>{tr(locale, "Revertir cobro", "Reverse payment")}</button>}
+      {approvedManual && order.status === "paid" && <button className="ghost small" disabled={busy === approvedManual.id} onClick={() => reverse(order.id, approvedManual)}>{tr(locale, "Revertir cobro", "Reverse payment")}</button>}
       {order.payerKind === "manual_profile" && ["paid", "partially_refunded"].includes(order.status) && order.amountPaidMinor > order.amountRefundedMinor && <button className="ghost small" disabled={busy === `refund-${order.id}`} onClick={() => createRefund(order)}>{tr(locale, "Crear devolución", "Create refund")}</button>}
     </div>{["draft", "awaiting_payment"].includes(order.status) && settings.bankTransferEnabled === 1 && <details className="payment-admin-upload"><summary>{tr(locale, "Cargar comprobante recibido por fuera", "Upload externally received proof")}</summary><form onSubmit={(event) => adminProof(order, event)}><input name="proof" type="file" required accept="image/jpeg,image/png,image/webp,application/pdf"/><input name="note" placeholder={tr(locale, "Nota opcional", "Optional note")}/><button className="light small">{tr(locale, "Cargar", "Upload")}</button></form></details>}</article>;
   };
 
   return <section className="payment-admin-section">
-    <div className="section-heading"><div><div className="eyebrow">PAYMENTS</div><h2>{tr(locale, "Cobros del torneo", "Tournament payments")}</h2><p>{tr(locale, "Transferencia, efectivo y Mercado Pago comparten un único registro financiero.", "Bank transfer, cash and Mercado Pago share one financial ledger.")}</p></div><button className="ghost" onClick={() => void load(true)} disabled={busy !== ""}>{tr(locale, "Sincronizar cobros", "Sync payments")}</button></div>
-    <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} onDismiss={()=>{setError("");setNotice("");}}/>
+    <div className="section-heading"><div><div className="eyebrow">PAYMENTS</div><h2>{tr(locale, "Cobros del torneo", "Tournament payments")}</h2><p>{tr(locale, "Transferencia, efectivo y Mercado Pago comparten un único registro financiero.", "Bank transfer, cash and Mercado Pago share one financial ledger.")}</p></div><div className="form-actions"><button className="ghost" onClick={() => void load()} disabled={busy !== ""}>{tr(locale, "Actualizar pagos", "Refresh payments")}</button><button className="ghost" onClick={() => void synchronize()} disabled={busy !== ""}>{tr(locale, "Reconciliar cobros (mantenimiento)", "Reconcile charges (maintenance)")}</button>{syncProgress && <span role="status">{syncProgress}</span>}</div></div>
+    <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} warning={warning} onDismiss={()=>{setError("");setNotice("");setWarning("");}}/>
     <div className="payment-kpis"><div><span>{tr(locale, "Esperado", "Expected")}</span><strong>{money(data.summary.expectedMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "Cobrado neto", "Net paid")}</span><strong>{money(data.summary.paidMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "Pendiente", "Pending")}</span><strong>{money(data.summary.pendingMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "En revisión", "Review")}</span><strong>{money(data.summary.reviewMinor, settings.bankCurrency)}</strong></div><div><span>{tr(locale, "Devuelto", "Refunded")}</span><strong>{money(data.summary.refundedMinor, settings.bankCurrency)}</strong></div></div>
 
     <article className="panel"><div className="payment-order-head"><div><h2>{tr(locale, "Configuración de cobro", "Payment settings")}</h2><p>{tr(locale, "Habilitá sólo los métodos que quieras ofrecer en este torneo.", "Enable only the methods you want for this tournament.")}</p></div></div><form className="payment-settings-form" onSubmit={saveSettings}>

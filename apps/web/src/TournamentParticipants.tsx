@@ -1,4 +1,5 @@
 import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
+import { paymentTargetsFromResult, reconcilePaymentTargets } from "./PaymentSyncProtocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
@@ -88,6 +89,7 @@ type Props = {
   playerCategories: Assignment[];
   onCompetitionChanged: () => Promise<void>;
   onRatingsSaved: (profileId:string,ratings:{duprSingles:number;duprDoubles:number}) => void;
+  onDuprIdSaved: (profileId:string,duprId:string|null) => void;
   onRatingsSaving: (saving:boolean) => boolean;
   openPayments: () => void;
   manualRefreshOnly?: boolean;
@@ -159,7 +161,7 @@ function groupingLabel(registration: AdminRegistration, locale: Locale) {
   return registration.entryName ? `${registration.entryName} · ${registration.groupingState}` : tr(locale, "Libre · sin equipo", "Free · no team");
 }
 
-export function TournamentParticipantsAdmin({ tournamentId, locale, players, categories, playerCategories, onCompetitionChanged, onRatingsSaved, onRatingsSaving, openPayments, manualRefreshOnly = false }: Props) {
+export function TournamentParticipantsAdmin({ tournamentId, locale, players, categories, playerCategories, onCompetitionChanged, onRatingsSaved, onDuprIdSaved, onRatingsSaving, openPayments, manualRefreshOnly = false }: Props) {
   const [registrations, setRegistrations] = useState<AdminRegistration[]>([]);
   const [orders, setOrders] = useState<PaymentOrder[]>([]);
   const [busy, setBusy] = useState("");
@@ -171,37 +173,33 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
   const [showCreate, setShowCreate] = useState(false);
   const [publicUrl, setPublicUrl] = useState("");
 
-  const load = useCallback(async (syncPayments = false) => {
+  const load = useCallback(async (afterAction = false) => {
     try {
       const registrationData = await api<{ ok: true; registrations: AdminRegistration[]; publicUrl: string }>(`/api/admin/tournaments/${tournamentId}/registrations`);
       setRegistrations(registrationData.registrations);
       setPublicUrl(registrationData.publicUrl);
-      if (syncPayments) { try { await api(`/api/admin/tournaments/${tournamentId}/payments/sync`, { method: "POST", body: "{}" }); } catch { /* Payment sync is mutation-driven; participant administration still loads if payments are unavailable. */ } }
       const paymentData = await api<{ ok: true; orders: PaymentOrder[] }>(`/api/admin/tournaments/${tournamentId}/payments`);
       setOrders(paymentData.orders);
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "PARTICIPANTS_LOAD_FAILED");
+      if (afterAction) setWarning(current => current || tr(locale,"Operación guardada. No se pudo actualizar el listado; actualizá antes de repetir.","Action saved. Could not refresh the list; refresh before repeating."));
+      else setError(e instanceof Error ? e.message : "PARTICIPANTS_LOAD_FAILED");
     }
-  }, [tournamentId]);
-  useEffect(() => { if (!manualRefreshOnly) void load(false); }, [load, manualRefreshOnly]);
+  }, [tournamentId,locale]);
+  useEffect(() => { if (!manualRefreshOnly) void load(); }, [load, manualRefreshOnly]);
 
   const refreshTimer = useRef<number | null>(null);
   const competitionRefreshPending = useRef(false);
-  const paymentRefreshPending = useRef(false);
   const actionInFlight = useRef(false);
-  const scheduleRefresh = useCallback((competitionChanged = false, syncPayments = true) => {
+  const scheduleRefresh = useCallback((competitionChanged = false) => {
     if (competitionChanged) competitionRefreshPending.current = true;
-    if (syncPayments) paymentRefreshPending.current = true;
     if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
     refreshTimer.current = window.setTimeout(() => {
       refreshTimer.current = null;
       const refreshCompetition = competitionRefreshPending.current;
       competitionRefreshPending.current = false;
-      const sync = paymentRefreshPending.current;
-      paymentRefreshPending.current = false;
       if (refreshCompetition) void onCompetitionChanged();
-      void load(sync);
+      void load(true);
     }, 180);
   }, [load, onCompetitionChanged]);
   useEffect(() => () => {
@@ -263,16 +261,18 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     history: participants.filter((participant) => !participant.player && !participant.registrations.some((row) => !["cancelled", "rejected"].includes(row.status)) && (participant.registrations.length > 0 || participant.orders.some((order) => ["cancelled", "partially_refunded", "refunded"].includes(order.status)))).length,
   }), [participants]);
 
-  const act = async (key: string, fn: () => Promise<unknown>, message = "", competitionChanged = false, syncPayments = true, refresh = true) => {
+  const act = async (key: string, fn: () => Promise<unknown>, message = "", competitionChanged = false, refresh = true) => {
     if (actionInFlight.current) return false;
     actionInFlight.current = true;
     setBusy(key); setError(""); setNotice(""); setWarning("");
     try {
       const result = await fn();
-      const paymentPending = result !== null && typeof result === "object" && "paymentSyncPending" in result && result.paymentSyncPending === true;
+      const targets = paymentTargetsFromResult(result);
+      const targetPending = targets ? !(await reconcilePaymentTargets(targets)) : false;
+      const paymentPending = targetPending || (result !== null && typeof result === "object" && "paymentSyncPending" in result && result.paymentSyncPending === true);
       if (paymentPending) setWarning(tr(locale,"Inscripción conservada. No se pudo reconciliar el cobro con seguridad. Revisá Pagos y usá Reconciliar cobros de esta persona.","Registration preserved. Payment could not be safely reconciled. Review Payments and use Reconcile this person's charges."));
       else if (message) setNotice(message);
-      if (refresh) scheduleRefresh(competitionChanged,syncPayments);
+      if (refresh) scheduleRefresh(competitionChanged);
       return true;
     } catch (e) {
       const code=e instanceof Error ? e.message : "PARTICIPANT_ACTION_FAILED";
@@ -301,11 +301,11 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     const category=categories.find(row=>row.id===categoryId);
     if (!category) return;
     if (!window.confirm(tr(locale,`¿Inscribir a ${participant.name} en ${category.name}? Se aplicará el precio reglamentario actual; si ya tenía un cobro manual impago y sin actividad, se reemplazará por el cobro de su cuenta.`,`Register ${participant.name} in ${category.name}? Current pricing applies; an untouched unpaid manual charge will be replaced by the account charge.`))) return;
-    void act(`register-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/linked-registration`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,categoryId,reason})}),tr(locale,"Inscripción administrativa registrada y cobro reconciliado.","Administrative registration saved and payment reconciled."),true,false);
+    void act(`register-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/linked-registration`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,categoryId,reason})}),tr(locale,"Inscripción administrativa registrada y cobro reconciliado.","Administrative registration saved and payment reconciled."),true);
   };
   const reconcileLinkedPayment = (participant: Participant) => {
     if (!participant.player || !participant.userId) return;
-    void act(`payment-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/linked-registration`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,action:"sync_payment"})}),tr(locale,"Cobros de esta persona reconciliados.","This person's charges reconciled."),false,false);
+    void act(`payment-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/linked-registration`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,action:"sync_payment"})}),tr(locale,"Cobros de esta persona reconciliados.","This person's charges reconciled."),false);
   };
 
   const correctDuprId = (participant: Participant, event: FormEvent<HTMLFormElement>) => {
@@ -316,12 +316,18 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     if ((value||null)===previous) return;
     const scope=participant.userId?tr(locale,"su cuenta HUAU global","their global HUAU account"):tr(locale,"su ficha de este torneo","their profile in this tournament");
     if (!window.confirm(tr(locale,`¿Cambiar el DUPR ID de ${participant.name} de ${previous||"sin ID"} a ${value||"sin ID"}? Se modifica ${scope}, no sus ratings ni pagos.`,`Change ${participant.name}'s DUPR ID from ${previous||"no ID"} to ${value||"no ID"}? This changes ${scope}, not ratings or payments.`))) return;
-    void act(`dupr-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/participant-dupr-id`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,duprId:value,expectedDuprId:previous})}),tr(locale,"DUPR ID actualizado.","DUPR ID updated."),true,false);
+    if(!onRatingsSaving(true))return;
+    const profileId=participant.player.id;
+    void act(`dupr-${profileId}`,async()=>{
+      const result=await api<{ok:true;duprId:string|null}>(`/api/admin/tournaments/${tournamentId}/participant-dupr-id`,{method:"POST",body:JSON.stringify({profileId,duprId:value,expectedDuprId:previous})});
+      onDuprIdSaved(profileId,result.duprId);
+      return result;
+    },tr(locale,"DUPR ID actualizado.","DUPR ID updated."),false,false).finally(()=>onRatingsSaving(false));
   };
 
   const reconcileManualPayment = (participant: Participant) => {
     if (!participant.player || participant.userId) return;
-    void act(`payment-${participant.player.id}`,()=>api(`/api/admin/tournament-players/${participant.player!.id}/payment-sync`,{method:"POST",body:"{}"}),tr(locale,"Cobros de esta persona reconciliados.","This person's charges reconciled."),false,false);
+    void act(`payment-${participant.player.id}`,()=>api(`/api/admin/tournament-players/${participant.player!.id}/payment-sync`,{method:"POST",body:"{}"}),tr(locale,"Cobros de esta persona reconciliados.","This person's charges reconciled."),false);
   };
 
   const readDuprRatings = (form: FormData) => {
@@ -354,7 +360,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       playerStatus: "confirmed", notes: String(form.get("notes") || ""), assignments: assignmentPayload(form),
     };
     void (async () => {
-      const ok = await act("create", () => withImpact(locale, `/api/admin/tournaments/${tournamentId}/players`, "POST", body), tr(locale, "Participante agregado al torneo.", "Participant added to the tournament."), true, false);
+      const ok = await act("create", () => withImpact(locale, `/api/admin/tournaments/${tournamentId}/players`, "POST", body), tr(locale, "Participante agregado al torneo.", "Participant added to the tournament."), true);
       if (ok) { formElement.reset(); setShowCreate(false); }
     })();
   };
@@ -370,7 +376,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       const result=await api<{ok:true;ratings:{duprSingles:number;duprDoubles:number};changed:boolean}>(`/api/admin/tournaments/${tournamentId}/players/${player.id}/dupr-ratings`,{method:"PUT",body:JSON.stringify({...ratings,expectedSingles:player.duprSingles,expectedDoubles:player.duprDoubles})});
       onRatingsSaved(player.id,result.ratings);
       return result;
-    },tr(locale,"DUPR del torneo guardado.","Tournament DUPR saved."),false,false,false).finally(()=>onRatingsSaving(false));
+    },tr(locale,"DUPR del torneo guardado.","Tournament DUPR saved."),false,false).finally(()=>onRatingsSaving(false));
   };
 
   const savePlayer = (participant: Participant, event: FormEvent<HTMLFormElement>) => {
@@ -381,7 +387,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       sportGender: String(form.get("sportGender") || "unspecified"),
       playerStatus: String(form.get("playerStatus") || "confirmed"), notes: String(form.get("notes") || ""), assignments: assignmentPayload(form),
     };
-    void act(`save-${participant.player.id}`, () => withImpact(locale, `/api/admin/tournament-players/${participant.player!.id}`, "PUT", body), tr(locale, "Ficha competitiva actualizada.", "Competition profile updated."), true, Boolean(participant.userId));
+    void act(`save-${participant.player.id}`, () => withImpact(locale, `/api/admin/tournament-players/${participant.player!.id}`, "PUT", body), tr(locale, "Ficha competitiva actualizada.", "Competition profile updated."), true);
   };
 
   const removeFromSetup = (participant: Participant) => {
@@ -404,7 +410,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
   const cancelRegistration = (registration: AdminRegistration) => {
     if (registration.isManual) {
       if (!registration.manualProfileId || !window.confirm(tr(locale,`¿Cancelar solamente ${registration.categoryName} de ${registration.userName}? Se conserva la ficha y el historial. Si hay pagos, grupos o tarifas de paquete ambiguas, HUAU bloqueará la operación.`,`Cancel only ${registration.categoryName} for ${registration.userName}? The profile and history remain. Payments, groups or ambiguous package pricing will block the operation.`))) return;
-      void act(registration.id,()=>api(`/api/admin/tournaments/${tournamentId}/manual-category-cancel`,{method:"POST",body:JSON.stringify({profileId:registration.manualProfileId,categoryId:registration.categoryId})}),tr(locale,"Inscripción manual cancelada; historial conservado.","Manual registration cancelled; history preserved."),true,false);
+      void act(registration.id,()=>api(`/api/admin/tournaments/${tournamentId}/manual-category-cancel`,{method:"POST",body:JSON.stringify({profileId:registration.manualProfileId,categoryId:registration.categoryId})}),tr(locale,"Inscripción manual cancelada; historial conservado.","Manual registration cancelled; history preserved."),true);
       return;
     }
     const confirmed = window.confirm(tr(
@@ -415,7 +421,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     if (!confirmed) return;
     void act(registration.id, async () => {
       try {
-        await api(`/api/admin/registrations/${registration.id}/cancel`, { method: "POST", body: "{}" });
+        return await api(`/api/admin/registrations/${registration.id}/cancel`, { method: "POST", body: "{}" });
       } catch (error) {
         if (error instanceof ParticipantApiError && error.code === "PAYMENT_UNDER_REVIEW") {
           throw new Error(tr(locale, "Ese pago está en revisión. Primero rechazá o resolvé el comprobante desde Pagos.", "That payment is under review. Reject or resolve the proof in Payments first."));
@@ -444,7 +450,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
 
   return <section className="participant-admin">
     <article className="panel participant-admin-hero">
-      <div className="participant-admin-title"><div><div className="eyebrow">TOURNAMENT PEOPLE</div><h2>{tr(locale, "Participantes", "Participants")}</h2><p className="muted">{tr(locale, "Una sola vista por persona. Inscripción, armado competitivo y pago siguen siendo estados separados, pero ya no tenés que perseguir al jugador por tres pestañas.", "One person-centric view. Registration, competition setup and payment remain separate states without making you chase a player across three tabs.")}</p></div><div className="form-actions">{manualRefreshOnly && <button className="ghost small" disabled={busy !== ""} onClick={() => void load(false)}>{tr(locale, "Actualizar inscripciones", "Refresh registrations")}</button>}<button className="ghost small" disabled={!publicUrl} onClick={() => { if (publicUrl) void navigator.clipboard.writeText(`${window.location.origin}${publicUrl}`).then(()=>showActionNotice(locale,"success",tr(locale,"Enlace copiado.","Link copied."))).catch(()=>showActionNotice(locale,"error",tr(locale,"No se pudo copiar el enlace.","Could not copy the link."))); }}>{tr(locale, "Copiar link de inscripción", "Copy registration link")}</button><button className="ghost small" onClick={openPayments}>{tr(locale, "Abrir bandeja de Pagos", "Open Payments queue")}</button><button className="light small" onClick={() => setShowCreate((value) => !value)}>{showCreate ? tr(locale, "Cerrar alta", "Close form") : tr(locale, "+ Agregar participante", "+ Add participant")}</button></div></div>
+      <div className="participant-admin-title"><div><div className="eyebrow">TOURNAMENT PEOPLE</div><h2>{tr(locale, "Participantes", "Participants")}</h2><p className="muted">{tr(locale, "Una sola vista por persona. Inscripción, armado competitivo y pago siguen siendo estados separados, pero ya no tenés que perseguir al jugador por tres pestañas.", "One person-centric view. Registration, competition setup and payment remain separate states without making you chase a player across three tabs.")}</p></div><div className="form-actions">{manualRefreshOnly && <button className="ghost small" disabled={busy !== ""} onClick={() => void load()}>{tr(locale, "Actualizar inscripciones", "Refresh registrations")}</button>}<button className="ghost small" disabled={!publicUrl} onClick={() => { if (publicUrl) void navigator.clipboard.writeText(`${window.location.origin}${publicUrl}`).then(()=>showActionNotice(locale,"success",tr(locale,"Enlace copiado.","Link copied."))).catch(()=>showActionNotice(locale,"error",tr(locale,"No se pudo copiar el enlace.","Could not copy the link."))); }}>{tr(locale, "Copiar link de inscripción", "Copy registration link")}</button><button className="ghost small" onClick={openPayments}>{tr(locale, "Abrir bandeja de Pagos", "Open Payments queue")}</button><button className="light small" onClick={() => setShowCreate((value) => !value)}>{showCreate ? tr(locale, "Cerrar alta", "Close form") : tr(locale, "+ Agregar participante", "+ Add participant")}</button></div></div>
       {showCreate && <form className="participant-create-form" onSubmit={createManual}>
         <div className="participant-form-grid four"><ParticipantField name="firstName" label={tr(locale,"Nombre","First name")} required/><ParticipantField name="lastName" label={tr(locale,"Apellido","Last name")} required/><ParticipantField name="manualAge" label={tr(locale,"Edad al torneo","Age at event")} type="number" step="1" required/><ParticipantField name="contact" label={tr(locale, "Contacto (opcional)", "Contact (optional)")}/><ParticipantSelect name="sportGender" label={tr(locale, "Género deportivo", "Sport gender")} value="unspecified" options={[["unspecified",tr(locale,"Sin especificar","Unspecified")],["male",tr(locale,"Masculino","Male")],["female",tr(locale,"Femenino","Female")]]}/></div>
         <div className="participant-form-grid three"><ParticipantField name="manualDuprId" label="DUPR ID (opcional / optional)"/><AdminDuprField name="duprSingles" label="DUPR Singles"/><AdminDuprField name="duprDoubles" label="DUPR Doubles"/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")}/></div>
