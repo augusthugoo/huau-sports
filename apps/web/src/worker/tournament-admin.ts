@@ -1,5 +1,7 @@
 import { isValidCategoryDuprMax, categoryDuprMode } from "../CategoryDuprPolicy";
 import { normalizeAdminDuprId, MANUAL_DUPR_CONFLICT_SQL } from "../AdminProfileSafety";
+import { isAdminDuprRating } from "../AdminDuprRating";
+import { syncManualProfileCharge } from "./payments";
 import { blocksLegacyPair, LEGACY_PAIR_UNREFERENCED_SQL } from "../PairEntryIntegrity";
 import {
   advanceLiveDraw,
@@ -3600,6 +3602,7 @@ export async function handleTournamentAdminApi(
     const accessResult = await tournamentForAccess(tournamentId,request,env,access);
     if (accessResult instanceof Response) return accessResult;
     const body = await readJson<{sourceUserId?:string;displayName?:string;manualAge?:number;duprId?:unknown;club?:string;contact?:string;sportGender?:string;duprSingles?:number;duprDoubles?:number;paymentStatus?:string;playerStatus?:string;notes?:string;assignments?:PlayerAssignmentInput[];confirmImpact?:boolean}>(request);
+    if ((body.duprSingles !== undefined && !isAdminDuprRating(body.duprSingles)) || (body.duprDoubles !== undefined && !isAdminDuprRating(body.duprDoubles))) return json({ok:false,code:"INVALID_DUPR_RATING"},{status:400});
     const sourceUserId = body.sourceUserId?.trim() || null;
     const parsedDupr = normalizeAdminDuprId(body.duprId === undefined ? "" : body.duprId);
     if (!parsedDupr.ok) return json({ok:false,code:"INVALID_DUPR_ID"},{status:400});
@@ -3663,7 +3666,19 @@ export async function handleTournamentAdminApi(
     await Promise.all(affectedIds.map((categoryId)=>syncDerivedEntriesForCategory(env,categoryId,accessResult.user.id)));
     await env.HUAU_DB.prepare(`UPDATE tournaments SET working_revision=working_revision+1,updated_at=? WHERE id=?`).bind(stamp,tournamentId).run();
     await env.HUAU_ASSETS.delete(`public/tournaments/${tournamentId}/participants.json`).catch(()=>undefined);
-    return json({ok:true,player:{id:profileId,displayName}},{status:201});
+    const paymentSyncPending = !sourceUserId && !(await syncManualProfileCharge(env,tournamentId,profileId));
+    return json({ok:true,player:{id:profileId,displayName},paymentSyncPending},{status:201});
+  }
+
+  const manualPaymentSyncRoute = url.pathname.match(/^\/api\/admin\/tournament-players\/([^/]+)\/payment-sync$/);
+  if (manualPaymentSyncRoute && request.method === "POST") {
+    const profileId = decodeURIComponent(manualPaymentSyncRoute[1]!);
+    const current = await loadPlayerProfile(env,profileId);
+    if (!current) return json({ok:false,code:"PLAYER_NOT_FOUND"},{status:404});
+    const accessResult = await tournamentForAccess(current.tournamentId,request,env,access);
+    if (accessResult instanceof Response) return accessResult;
+    if (current.userId) return json({ok:false,code:"USE_ACCOUNT_PAYMENT_RECONCILIATION"},{status:409});
+    return json({ok:true,paymentSyncPending:!(await syncManualProfileCharge(env,current.tournamentId,profileId))});
   }
 
   const playerRoute = url.pathname.match(/^\/api\/admin\/tournament-players\/([^/]+)$/);
@@ -3702,7 +3717,16 @@ export async function handleTournamentAdminApi(
       return json({ok:true});
     }
     const body = await readJson<{displayName?:string;club?:string;contact?:string;sportGender?:string;duprSingles?:number;duprDoubles?:number;paymentStatus?:string;playerStatus?:string;notes?:string;assignments?:PlayerAssignmentInput[];confirmImpact?:boolean}>(request);
+    if ((body.duprSingles !== undefined && !isAdminDuprRating(body.duprSingles)) || (body.duprDoubles !== undefined && !isAdminDuprRating(body.duprDoubles))) return json({ok:false,code:"INVALID_DUPR_RATING"},{status:400});
     const nextAssignments = body.assignments ?? previousAssignments.map((row)=>({categoryId:row.categoryId,partnerProfileId:row.partnerProfileId}));
+    const nextCategoryIds = nextAssignments.map(row=>row.categoryId);
+    const categoriesChanged = !sameStringSet(previousAssignments.map(row=>row.categoryId),nextCategoryIds);
+    // Package pricing requires a separate, audited base-charge transfer. Do not bypass
+    // the manual-category cancellation safety gate via an unchecked assignment here.
+    if (!current.userId && nextCategoryIds.length && previousAssignments.some(row=>!nextCategoryIds.includes(row.categoryId))) {
+      const packagePricing = await env.HUAU_DB.prepare(`SELECT 1 AS used FROM tournament_settings WHERE tournament_id=? AND payment_type='base_plus_extra'`).bind(current.tournamentId).first();
+      if (packagePricing) return json({ok:false,code:"MANUAL_CANCELLATION_REVIEW_REQUIRED"},{status:409});
+    }
     if (current.userId && body.assignments) {
       const previousCategoryIds = new Set(previousAssignments.map(row=>row.categoryId));
       const added = nextAssignments.filter(row=>!previousCategoryIds.has(row.categoryId));
@@ -3739,7 +3763,9 @@ export async function handleTournamentAdminApi(
     await refreshDerivedDisplaysForCategories(env,affectedIds,accessResult.user.id);
     await env.HUAU_DB.prepare(`UPDATE tournaments SET working_revision=working_revision+1,updated_at=? WHERE id=?`).bind(stamp,current.tournamentId).run();
     await env.HUAU_ASSETS.delete(`public/tournaments/${current.tournamentId}/participants.json`).catch(()=>undefined);
-    return json({ok:true});
+    const paymentRelevant = categoriesChanged || normalizedPlayerStatus(body.playerStatus ?? current.playerStatus) !== current.playerStatus || displayName !== current.displayName || contact !== current.contact || body.paymentStatus !== undefined;
+    const paymentSyncPending = !current.userId && paymentRelevant && !(await syncManualProfileCharge(env,current.tournamentId,profileId));
+    return json({ok:true,paymentSyncPending});
   }
 
   const categoryRoute = url.pathname.match(/^\/api\/admin\/categories\/([^/]+)$/);

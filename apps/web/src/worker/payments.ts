@@ -594,6 +594,31 @@ async function syncManualProfileOrder(env: Env, tournament: TournamentRow, profi
   return orderId;
 }
 
+/** Targeted reconciliation after an authorized manual-profile mutation.
+ * Leave the registration intact if D1 or the financial safety check fails.
+ * Reuses the same pricing, coverage, and unique-open-order rules as full sync. */
+export async function syncManualProfileCharge(env: Env, tournamentId: string, profileId: string): Promise<boolean> {
+  try {
+    const tournament = await tournamentById(env, tournamentId);
+    if (!tournament) return false;
+    const blocked = await env.HUAU_DB.prepare(
+      `SELECT 1 AS blocked FROM payment_orders po WHERE po.tournament_id=? AND po.payer_kind='manual_profile' AND po.payer_profile_id=?
+       AND ((po.status IN ('draft','awaiting_payment') AND (po.amount_paid_minor<>0 OR po.amount_refunded_minor<>0
+       OR EXISTS (SELECT 1 FROM payment_attempts a WHERE a.order_id=po.id AND a.status NOT IN ('cancelled','rejected'))
+       OR EXISTS (SELECT 1 FROM payment_refunds f WHERE f.order_id=po.id)))
+       OR (po.status IN ('pending_review','paid','partially_refunded','refunded') AND EXISTS (
+          SELECT 1 FROM tournament_settings s WHERE s.tournament_id=po.tournament_id AND s.payment_type='base_plus_extra'
+       ))) LIMIT 1`,
+    ).bind(tournamentId,profileId).first();
+    if (blocked) return false;
+    await syncManualProfileOrder(env, tournament, profileId);
+    return true;
+  } catch (error) {
+    console.error("Manual profile payment reconciliation deferred", error);
+    return false;
+  }
+}
+
 async function refreshManualProfilePaymentStatus(env: Env, profileId: string) {
   const outstanding = await env.HUAU_DB.prepare(
     `SELECT COUNT(*) as count FROM payment_orders

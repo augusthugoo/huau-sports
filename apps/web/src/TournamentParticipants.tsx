@@ -2,6 +2,7 @@ import { AdminActionNotice, showActionNotice } from "./AdminActionNotice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
+import { formatAdminDuprRating, parseAdminDuprRating } from "./AdminDuprRating";
 import { ManualGroupingPanel } from "./ManualGroupingPanel";
 import { OnlineGroupingPanel } from "./OnlineGroupingPanel";
 
@@ -275,6 +276,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
         PLATFORM_ADMIN_REQUIRED:tr(locale,"Solo administración de plataforma puede modificar la identidad DUPR global.","Only platform administrators may edit the global DUPR identity."),
         DUPR_ID_CHANGED_REFRESH:tr(locale,"El ID cambió desde que abriste la ficha. Actualizá antes de volver a guardar.","The ID changed since the profile opened. Refresh before saving again."),
         DUPR_ID_IN_USE_OR_CHANGED:tr(locale,"Ese DUPR ID ya está asignado a otro participante o cuenta, o la ficha cambió. Verificá y actualizá.","That DUPR ID is assigned to another participant or account, or the profile changed. Verify and refresh."),
+        INVALID_DUPR_RATING:tr(locale,"Ingresá el DUPR exacto, de 0 a 8 y hasta tres decimales (ej. 3,145). Dejá vacío si es NR.","Enter the exact DUPR, from 0 to 8 with up to three decimals (e.g. 3.145). Leave blank for NR."),
         INVALID_DUPR_ID:tr(locale,"Ingresá solamente el código DUPR, sin URL ni espacios internos.","Enter only the DUPR code, without a URL or internal spaces."),
         MANUAL_PAYMENT_REVIEW_REQUIRED:tr(locale,"Hay actividad de pago: revisá Pagos antes de cancelar.","Payment activity exists: review Payments before cancelling."),
         MANUAL_GROUP_OR_ENTRY_REVIEW_REQUIRED:tr(locale,"Primero resolvé la pareja o entrada competitiva existente.","Resolve the existing pair or competition entry first."),
@@ -312,6 +314,22 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     void act(`dupr-${participant.player.id}`,()=>api(`/api/admin/tournaments/${tournamentId}/participant-dupr-id`,{method:"POST",body:JSON.stringify({profileId:participant.player!.id,duprId:value,expectedDuprId:previous})}),tr(locale,"DUPR ID actualizado.","DUPR ID updated."),true,false);
   };
 
+  const reconcileManualPayment = (participant: Participant) => {
+    if (!participant.player || participant.userId) return;
+    void act(`payment-${participant.player.id}`,()=>api(`/api/admin/tournament-players/${participant.player!.id}/payment-sync`,{method:"POST",body:"{}"}),tr(locale,"Cobros de esta persona reconciliados.","This person's charges reconciled."),false,false);
+  };
+
+  const readDuprRatings = (form: FormData) => {
+    const duprSingles = parseAdminDuprRating(form.get("duprSingles"));
+    const duprDoubles = parseAdminDuprRating(form.get("duprDoubles"));
+    if (duprSingles === null || duprDoubles === null) {
+      setNotice(""); setWarning("");
+      setError(tr(locale,"Ingresá un DUPR de 0 a 8 con hasta tres decimales (ej. 3,145) o dejá el campo vacío si es NR.","Enter DUPR from 0 to 8 with up to three decimals (e.g. 3.145), or leave blank for NR."));
+      return null;
+    }
+    return { duprSingles, duprDoubles };
+  };
+
   const assignmentPayload = (form: FormData) => categories.filter((category) => form.get(`cat:${category.id}`) === "on").map((category) => ({
     categoryId: category.id,
     partnerProfileId: category.entryType === "pair" ? String(form.get(`partner:${category.id}`) || "") || null : null,
@@ -321,16 +339,17 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     event.preventDefault();
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    const ratings = readDuprRatings(form); if (!ratings) return;
     const body = {
       displayName: [String(form.get("firstName")||"").trim(),String(form.get("lastName")||"").trim()].join(" ").trim(),
       manualAge: Number(form.get("manualAge")),
       duprId: String(form.get("manualDuprId") || "").trim(),
       club: String(form.get("club") || ""), contact: String(form.get("contact") || ""),
-      sportGender: String(form.get("sportGender") || "unspecified"), duprSingles: Number(form.get("duprSingles") || 0), duprDoubles: Number(form.get("duprDoubles") || 0),
+      sportGender: String(form.get("sportGender") || "unspecified"), ...ratings,
       playerStatus: "confirmed", notes: String(form.get("notes") || ""), assignments: assignmentPayload(form),
     };
     void (async () => {
-      const ok = await act("create", () => withImpact(locale, `/api/admin/tournaments/${tournamentId}/players`, "POST", body), tr(locale, "Participante agregado al torneo.", "Participant added to the tournament."), true);
+      const ok = await act("create", () => withImpact(locale, `/api/admin/tournaments/${tournamentId}/players`, "POST", body), tr(locale, "Participante agregado al torneo.", "Participant added to the tournament."), true, false);
       if (ok) { formElement.reset(); setShowCreate(false); }
     })();
   };
@@ -338,12 +357,13 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
   const savePlayer = (participant: Participant, event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); if (!participant.player) return;
     const form = new FormData(event.currentTarget);
+    const ratings = readDuprRatings(form); if (!ratings) return;
     const body = {
       displayName: String(form.get("displayName") || ""), club: String(form.get("club") || ""), contact: String(form.get("contact") || ""),
-      sportGender: String(form.get("sportGender") || "unspecified"), duprSingles: Number(form.get("duprSingles") || 0), duprDoubles: Number(form.get("duprDoubles") || 0),
+      sportGender: String(form.get("sportGender") || "unspecified"), ...ratings,
       playerStatus: String(form.get("playerStatus") || "confirmed"), notes: String(form.get("notes") || ""), assignments: assignmentPayload(form),
     };
-    void act(`save-${participant.player.id}`, () => withImpact(locale, `/api/admin/tournament-players/${participant.player!.id}`, "PUT", body), tr(locale, "Ficha competitiva actualizada.", "Competition profile updated."), true);
+    void act(`save-${participant.player.id}`, () => withImpact(locale, `/api/admin/tournament-players/${participant.player!.id}`, "PUT", body), tr(locale, "Ficha competitiva actualizada.", "Competition profile updated."), true, Boolean(participant.userId));
   };
 
   const removeFromSetup = (participant: Participant) => {
@@ -409,7 +429,7 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
       <div className="participant-admin-title"><div><div className="eyebrow">TOURNAMENT PEOPLE</div><h2>{tr(locale, "Participantes", "Participants")}</h2><p className="muted">{tr(locale, "Una sola vista por persona. Inscripción, armado competitivo y pago siguen siendo estados separados, pero ya no tenés que perseguir al jugador por tres pestañas.", "One person-centric view. Registration, competition setup and payment remain separate states without making you chase a player across three tabs.")}</p></div><div className="form-actions">{manualRefreshOnly && <button className="ghost small" disabled={busy !== ""} onClick={() => void load(false)}>{tr(locale, "Actualizar inscripciones", "Refresh registrations")}</button>}<button className="ghost small" disabled={!publicUrl} onClick={() => { if (publicUrl) void navigator.clipboard.writeText(`${window.location.origin}${publicUrl}`).then(()=>showActionNotice(locale,"success",tr(locale,"Enlace copiado.","Link copied."))).catch(()=>showActionNotice(locale,"error",tr(locale,"No se pudo copiar el enlace.","Could not copy the link."))); }}>{tr(locale, "Copiar link de inscripción", "Copy registration link")}</button><button className="ghost small" onClick={openPayments}>{tr(locale, "Abrir bandeja de Pagos", "Open Payments queue")}</button><button className="light small" onClick={() => setShowCreate((value) => !value)}>{showCreate ? tr(locale, "Cerrar alta", "Close form") : tr(locale, "+ Agregar participante", "+ Add participant")}</button></div></div>
       {showCreate && <form className="participant-create-form" onSubmit={createManual}>
         <div className="participant-form-grid four"><ParticipantField name="firstName" label={tr(locale,"Nombre","First name")} required/><ParticipantField name="lastName" label={tr(locale,"Apellido","Last name")} required/><ParticipantField name="manualAge" label={tr(locale,"Edad al torneo","Age at event")} type="number" step="1" required/><ParticipantField name="contact" label={tr(locale, "Contacto (opcional)", "Contact (optional)")}/><ParticipantSelect name="sportGender" label={tr(locale, "Género deportivo", "Sport gender")} value="unspecified" options={[["unspecified",tr(locale,"Sin especificar","Unspecified")],["male",tr(locale,"Masculino","Male")],["female",tr(locale,"Femenino","Female")]]}/></div>
-        <div className="participant-form-grid three"><ParticipantField name="manualDuprId" label="DUPR ID (opcional / optional)"/><ParticipantField name="duprSingles" label="DUPR Singles" type="number" step="0.01"/><ParticipantField name="duprDoubles" label="DUPR Doubles" type="number" step="0.01"/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")}/></div>
+        <div className="participant-form-grid three"><ParticipantField name="manualDuprId" label="DUPR ID (opcional / optional)"/><AdminDuprField name="duprSingles" label="DUPR Singles"/><AdminDuprField name="duprDoubles" label="DUPR Doubles"/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")}/></div>
         <ParticipantAssignments locale={locale} categories={categories} players={players} allowTeams/>
         <p className="muted">{tr(locale,"Inscripción excepcional, sin crear cuenta. Las categorías seleccionadas también cuentan en la página pública y generan cobros manuales.","Admin-assisted entry without an account; assigned categories count publicly and create manual payment orders.")}</p>
         <button className="light" disabled={busy === "create"}>{busy === "create" ? "…" : tr(locale,"Agregar participante","Add participant")}</button>
@@ -421,14 +441,15 @@ export function TournamentParticipantsAdmin({ tournamentId, locale, players, cat
     <div className="participant-kpis"><button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}><strong>{counts.all}</strong><span>{tr(locale,"Todos","All")}</span></button><button className={filter === "current" ? "active" : ""} onClick={() => setFilter("current")}><strong>{counts.current}</strong><span>{tr(locale,"Vigentes","Current")}</span></button><button className={filter === "pending" ? "active" : ""} onClick={() => setFilter("pending")}><strong>{counts.pending}</strong><span>{tr(locale,"En proceso","In progress")}</span></button><button className={filter === "history" ? "active" : ""} onClick={() => setFilter("history")}><strong>{counts.history}</strong><span>{tr(locale,"Historial","History")}</span></button></div>
     <div className="participant-toolbar"><input value={query} onChange={(event: { target: { value: string } }) => setQuery(event.target.value)} placeholder={tr(locale,"Buscar por nombre, email, club o categoría…","Search name, email, club or category…")}/><span>{filtered.length} / {participants.length}</span></div>
 
-    <div className="participant-list">{filtered.length ? filtered.map((participant) => <ParticipantCard key={participant.key} participant={participant} locale={locale} tournamentId={tournamentId} categories={categories} players={players} playerCategories={playerCategories} refreshAfterAssisted={() => scheduleRefresh(true)} busy={busy} savePlayer={savePlayer} correctDuprId={correctDuprId} linkedRegistration={linkedRegistration} reconcileLinkedPayment={reconcileLinkedPayment} removeFromSetup={removeFromSetup} addOnlineToSetup={addOnlineToSetup} cancelRegistration={cancelRegistration} promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge} openPayments={openPayments}/>) : <div className="empty-state">{tr(locale,"No hay participantes para este filtro.","No participants match this filter.")}</div>}</div>
+    <div className="participant-list">{filtered.length ? filtered.map((participant) => <ParticipantCard key={participant.key} participant={participant} locale={locale} tournamentId={tournamentId} categories={categories} players={players} playerCategories={playerCategories} refreshAfterAssisted={() => scheduleRefresh(true)} busy={busy} savePlayer={savePlayer} correctDuprId={correctDuprId} linkedRegistration={linkedRegistration} reconcileLinkedPayment={reconcileLinkedPayment} reconcileManualPayment={reconcileManualPayment} removeFromSetup={removeFromSetup} addOnlineToSetup={addOnlineToSetup} cancelRegistration={cancelRegistration} promote={promote} discount={discount} courtesy={courtesy} restoreCharge={restoreCharge} openPayments={openPayments}/>) : <div className="empty-state">{tr(locale,"No hay participantes para este filtro.","No participants match this filter.")}</div>}</div>
   </section>;
 }
 
-function ParticipantCard({ participant, locale, tournamentId, categories, players, playerCategories, refreshAfterAssisted, busy, savePlayer, correctDuprId, linkedRegistration, reconcileLinkedPayment, removeFromSetup, addOnlineToSetup, cancelRegistration, promote, discount, courtesy, restoreCharge, openPayments }: {
+function ParticipantCard({ participant, locale, tournamentId, categories, players, playerCategories, refreshAfterAssisted, busy, savePlayer, correctDuprId, linkedRegistration, reconcileLinkedPayment, reconcileManualPayment, removeFromSetup, addOnlineToSetup, cancelRegistration, promote, discount, courtesy, restoreCharge, openPayments }: {
   participant: Participant; locale: Locale; tournamentId: string; categories: Category[]; players: Player[]; playerCategories: Assignment[]; refreshAfterAssisted: () => void; busy: string;
   correctDuprId: (participant: Participant, event: FormEvent<HTMLFormElement>) => void;
   linkedRegistration: (participant: Participant, event: FormEvent<HTMLFormElement>) => void; reconcileLinkedPayment: (participant: Participant) => void;
+  reconcileManualPayment: (participant: Participant) => void;
   savePlayer: (participant: Participant, event: FormEvent<HTMLFormElement>) => void; removeFromSetup: (participant: Participant) => void; addOnlineToSetup: (participant: Participant) => void;
   cancelRegistration: (registration: AdminRegistration) => void; promote: (registration: AdminRegistration) => void; discount: (registration: AdminRegistration) => void; courtesy: (registration: AdminRegistration) => void; restoreCharge: (registration: AdminRegistration) => void; openPayments: () => void;
 }) {
@@ -475,7 +496,7 @@ function ParticipantCard({ participant, locale, tournamentId, categories, player
         <section className="participant-subpanel"><div className="participant-subpanel-title"><div><span className="eyebrow">COMPETITION</span><h3>{tr(locale,"Armado competitivo","Competition setup")}</h3></div>{participant.player && <span className="pill strong">{participant.player.playerStatus}</span>}</div>
           {participant.player ? <form className="participant-edit-form" onSubmit={(event: FormEvent<HTMLFormElement>) => savePlayer(participant, event)}>
             <div className="participant-form-grid four"><ParticipantField name="displayName" label={tr(locale,"Nombre","Name")} value={participant.player.displayName} required/><ParticipantField name="club" label="Club" value={participant.player.club}/><ParticipantField name="contact" label={tr(locale,"Contacto","Contact")} value={participant.player.contact}/><ParticipantSelect name="sportGender" label={tr(locale,"Género deportivo","Sport gender")} value={participant.player.sportGender} options={[["unspecified",tr(locale,"Sin especificar","Unspecified")],["male",tr(locale,"Masculino","Male")],["female",tr(locale,"Femenino","Female")]]}/></div>
-            <div className="participant-form-grid four"><ParticipantField name="duprSingles" label="DUPR Singles" type="number" step="0.01" value={String(participant.player.duprSingles)}/><ParticipantField name="duprDoubles" label="DUPR Doubles" type="number" step="0.01" value={String(participant.player.duprDoubles)}/><ParticipantSelect name="playerStatus" label={tr(locale,"Estado competitivo","Competition status")} value={participant.player.playerStatus} options={[["confirmed",tr(locale,"Confirmado","Confirmed")],["pending",tr(locale,"Pendiente","Pending")]]}/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")} value={participant.player.notes}/></div>
+            <div className="participant-form-grid four"><AdminDuprField name="duprSingles" label="DUPR Singles" value={participant.player.duprSingles}/><AdminDuprField name="duprDoubles" label="DUPR Doubles" value={participant.player.duprDoubles}/><ParticipantSelect name="playerStatus" label={tr(locale,"Estado competitivo","Competition status")} value={participant.player.playerStatus} options={[["confirmed",tr(locale,"Confirmado","Confirmed")],["pending",tr(locale,"Pendiente","Pending")]]}/><ParticipantField name="notes" label={tr(locale,"Notas","Notes")} value={participant.player.notes}/></div>
             <ParticipantAssignments locale={locale} categories={setupCategories} players={players} playerId={participant.player.id} selected={assignments} allowTeams={!participant.userId}/>
             {participant.userId && <p className="muted">{tr(locale,"Para sumar una categoría nueva o regularizar una existente, usá Inscripciones arriba.","To add or regularize a category, use Registrations above.")}</p>}
             <div className="form-actions"><button className="light small" disabled={busy === `save-${participant.player.id}`}>{tr(locale,"Guardar ficha","Save profile")}</button><button className="danger small" type="button" disabled={busy === `remove-${participant.player.id}`} onClick={() => removeFromSetup(participant)}>{tr(locale,"Quitar solo del armado","Remove from setup only")}</button></div>
@@ -486,6 +507,7 @@ function ParticipantCard({ participant, locale, tournamentId, categories, player
         {participant.player && !participant.userId && <ManualGroupingPanel tournamentId={tournamentId} profileId={participant.player.id} categories={categories} assignments={playerCategories} locale={locale} onChange={refreshAfterAssisted}/>}
         {participant.userId && <OnlineGroupingPanel tournamentId={tournamentId} registrations={currentRegistrations} locale={locale} onChange={refreshAfterAssisted}/>}
         <section className="participant-subpanel participant-payment-summary"><div className="participant-subpanel-title"><div><span className="eyebrow">PAYMENT</span><h3>{tr(locale,"Situación de pago","Payment status")}</h3></div><button className="ghost small" onClick={openPayments}>{tr(locale,"Abrir Pagos","Open Payments")}</button></div>
+          {participant.player && !participant.userId && <button type="button" className="ghost small" disabled={busy!==""} onClick={()=>reconcileManualPayment(participant)}>{tr(locale,"Reconciliar cobros de esta persona","Reconcile this person's charges")}</button>}
           {participant.orders.length ? <><div className="participant-payment-numbers"><div><span>{tr(locale,"Total","Total")}</span><strong>{money(total, participant.orders[0]?.currency ?? "UYU")}</strong></div><div><span>{tr(locale,"Cobrado neto","Net paid")}</span><strong>{money(paid, participant.orders[0]?.currency ?? "UYU")}</strong></div></div><div className="participant-order-list">{participant.orders.map((order) => <div key={order.id}><span className={`participant-order-status ${paymentTone([order])}`}>{paymentLabel([order], locale)}</span><strong>{money(order.totalAmountMinor, order.currency)}</strong><small>{order.items.map((item) => item.label).join(" · ")}</small></div>)}</div></> : <p className="muted">{tr(locale,"No hay orden de cobro para esta persona. Puede ser un torneo gratuito o una ficha sin conceptos facturables.","There is no payment order for this person. The tournament may be free or the profile may have no billable items.")}</p>}
         </section>
       </div>
@@ -501,6 +523,10 @@ function ParticipantAssignments({ locale, categories, players, playerId, selecte
   const standard = categories.filter((category) => allowTeams || category.entryType !== "team");
   if (!standard.length) return null;
   return <fieldset className="participant-assignments"><legend>{tr(locale,"Categorías para el armado","Competition categories")}</legend><div>{standard.map((category) => <div className="participant-assignment" key={category.id}><label><input type="checkbox" name={`cat:${category.id}`} defaultChecked={selected.has(category.id)}/><span>{category.name}</span></label>{category.entryType === "pair" && <select name={`partner:${category.id}`} defaultValue={selected.get(category.id) || ""}><option value="">{tr(locale,"Sin pareja / pendiente","No partner / pending")}</option>{players.filter((player) => player.id !== playerId).map((player) => <option key={player.id} value={player.id}>{player.displayName}</option>)}</select>}</div>)}</div></fieldset>;
+}
+
+function AdminDuprField({ name, label, value }: { name: "duprSingles" | "duprDoubles"; label: string; value?: number }) {
+  return <label><span>{label}</span><input key={`${name}:${value ?? ""}`} name={name} type="text" inputMode="decimal" placeholder="NR / 3.145" defaultValue={formatAdminDuprRating(value)}/></label>;
 }
 
 function ParticipantField({ name, label, type = "text", step, value, required = false }: { name: string; label: string; type?: string; step?: string; value?: string; required?: boolean }) {
