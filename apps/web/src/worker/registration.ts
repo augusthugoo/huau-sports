@@ -2799,6 +2799,119 @@ async function adminCorrectDuprId(tournamentId: string, request: Request, env: E
   return json({ok:true,duprId:next});
 }
 
+/** Add one category without rewriting existing player assignments or pairs.
+ * The audit row is the atomic gate; payment reconciliation is a separate request. */
+export async function adminAddManualCategory(tournamentId: string, request: Request, env: Env, access: AccessHelpers): Promise<Response> {
+  const allowed = await adminAccess(tournamentId,request,env,access);
+  if ("response" in allowed) return allowed.response;
+  const {user:actor,tournament} = allowed;
+  const fail = (code:string,status=409) => json({ok:false,code},{status});
+  const body = await readJson<{profileId?:string;categoryId?:string;reason?:string}>(request).catch(()=>null);
+  if (!body || typeof body.profileId!=="string" || !body.profileId || typeof body.categoryId!=="string" || !body.categoryId) return fail("INVALID_BODY",400);
+  const {profileId,categoryId} = body;
+  const reason = typeof body.reason==="string" ? body.reason.trim() : "";
+  if (reason.length>500) return fail("INVALID_EXCEPTION_REASON",400);
+  const player = await env.HUAU_DB.prepare(`SELECT p.id,p.display_name as name,p.organization_person_id as personId,p.player_status as playerStatus,
+      p.manual_age as age,p.dupr_singles as duprSingles,p.dupr_doubles as duprDoubles,p.dupr_id as duprId,p.version,
+      COALESCE(op.sport_gender,'unspecified') as sportGender
+    FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id
+    WHERE p.id=? AND p.tournament_id=? AND op.organization_id=? AND op.user_id IS NULL`)
+    .bind(profileId,tournamentId,tournament.organizerOrganizationId).first<{id:string;name:string;personId:string;playerStatus:string;age:number|null;duprSingles:number;duprDoubles:number;duprId:string|null;version:number;sportGender:string}>();
+  if (!player) return fail("MANUAL_PLAYER_NOT_FOUND",404);
+  const category = await categoryById(env,categoryId);
+  if (!category || category.tournamentId!==tournamentId || category.entryType==="team") return fail("CATEGORY_NOT_SUPPORTED",404);
+  const settings = await pricingSettingsForTournament(env,tournamentId);
+  const paymentSyncTargets = {registrationIds:[],manualProfileIds:[profileId]};
+  // An already represented base-only package can absorb a free additional category
+  // without moving its original charge, replacing line items or touching evidence.
+  const stableOrder = settings.paymentType==="base_plus_extra" && (settings.extraCategoryFeeMinor??0)===0
+    && (settings.baseFeeMinor??0)>0 && category.priceMinor===null ? await env.HUAU_DB.prepare(`
+      SELECT po.id,po.version FROM payment_orders po JOIN payment_order_items i ON i.order_id=po.id
+      JOIN tournament_player_categories pc ON pc.player_profile_id=i.player_profile_id AND pc.category_id=i.category_id
+      WHERE po.tournament_id=? AND po.payer_kind='manual_profile' AND po.payer_profile_id=? AND i.player_profile_id=?
+      AND po.status IN ('draft','awaiting_payment','pending_review','paid') AND po.total_amount_minor=? AND po.subtotal_minor=po.total_amount_minor
+      AND po.discount_minor=0 AND po.amount_refunded_minor=0 AND i.amount_minor=po.total_amount_minor AND i.registration_id IS NULL
+      AND ((po.status='paid' AND po.amount_paid_minor=po.total_amount_minor) OR (po.status<>'paid' AND po.amount_paid_minor=0))
+      AND (? IS NULL OR po.currency=?)
+      AND NOT EXISTS(SELECT 1 FROM payment_refunds WHERE order_id=po.id)
+      AND (SELECT COUNT(*) FROM payment_order_items WHERE order_id=po.id)=1
+      AND (SELECT COUNT(*) FROM payment_orders WHERE tournament_id=po.tournament_id AND payer_profile_id=po.payer_profile_id AND status<>'cancelled')=1
+      AND NOT EXISTS(SELECT 1 FROM tournament_player_categories a JOIN tournament_categories c ON c.id=a.category_id WHERE a.player_profile_id=? AND (c.price_minor IS NOT NULL OR c.entry_type='team'))
+      AND NOT EXISTS(SELECT 1 FROM payment_order_items x JOIN payment_orders o ON o.id=x.order_id WHERE x.player_profile_id=? AND o.tournament_id=po.tournament_id AND o.id<>po.id AND o.status<>'cancelled')
+      LIMIT 1`).bind(tournamentId,profileId,profileId,settings.baseFeeMinor,category.currency,category.currency,profileId,profileId).first<{id:string;version:number}>() : null;
+  const stablePackage = Boolean(stableOrder);
+  const paymentResult = stablePackage ? {} : {paymentSyncTargets};
+  const assigned = await env.HUAU_DB.prepare(`SELECT 1 FROM tournament_player_categories WHERE player_profile_id=? AND category_id=?`).bind(profileId,categoryId).first();
+  if (assigned) return json({ok:true,alreadyRegistered:true,...paymentResult});
+  if (player.playerStatus!=="confirmed") return fail("PLAYER_NOT_CONFIRMED");
+  if (tournament.status!=="registration_open" || category.registrationStatus==="closed") return fail("REGISTRATION_CLOSED");
+  if (tournament.structureLocked || category.structureLocked || category.formatVersionId) return fail("COMPETITION_STRUCTURE_LOCKED");
+  if (settings.registrationCloseAt && now()>settings.registrationCloseAt) return fail("REGISTRATION_DEADLINE_PASSED");
+  if (category.registrationStatus!=="open") return fail("ADMIN_CAPACITY_REVIEW_REQUIRED");
+  if ((category.minAge!==null || category.maxAge!==null) && (player.age===null || !Number.isInteger(player.age))) return fail("MANUAL_AGE_REQUIRED");
+  if (player.age!==null && ((category.minAge!==null && player.age<category.minAge) || (category.maxAge!==null && player.age>category.maxAge))) return fail("AGE_NOT_ELIGIBLE");
+  if ((category.competitionGender==="male" || category.competitionGender==="female") && player.sportGender!==category.competitionGender) return fail("GENDER_NOT_ELIGIBLE");
+  if (category.competitionGender==="mixed" && !["male","female"].includes(player.sportGender)) return fail("GENDER_NOT_ELIGIBLE");
+  const duprCode = tournamentDuprViolation(settings,player) ?? categoryDuprViolation(category,player);
+  if (duprCode && (!administrativeDuprOverrideAllowed(duprCode,reason) || tournamentDuprViolation(settings,player,true) || categoryDuprViolation(category,player,true))) return fail(duprCode);
+  const individual = category.entryType==="individual";
+  const [count,draw,entry,occupied] = await Promise.all([
+    env.HUAU_DB.prepare(`SELECT COUNT(*) as count FROM tournament_player_categories WHERE player_profile_id=?`).bind(profileId).first<{count:number}>(),
+    env.HUAU_DB.prepare(`SELECT 1 FROM tournament_draw_sessions WHERE category_id=? UNION ALL SELECT 1 FROM competitions WHERE category_id=? LIMIT 1`).bind(categoryId,categoryId).first(),
+    env.HUAU_DB.prepare(`SELECT 1 FROM tournament_entries e JOIN entry_members m ON m.entry_id=e.id WHERE e.category_id=? AND e.status NOT IN ('withdrawn','rejected') AND m.organization_person_id=? AND m.status IN ('accepted','manual') LIMIT 1`).bind(categoryId,player.personId).first(),
+    category.maxEntries!==null ? categoryOccupied(env,categoryId) : Promise.resolve(0),
+  ]);
+  if (categoryLimitReached(settings.maxCategoriesPerPlayer,Number(count?.count??0))) return fail("MAX_CATEGORIES_REACHED");
+  if (draw) return fail("COMPETITION_STRUCTURE_LOCKED");
+  if (entry) return fail("EXISTING_ENTRY_REVIEW_REQUIRED");
+  if (category.maxEntries!==null && occupied>=category.maxEntries) return fail("ADMIN_CAPACITY_REVIEW_REQUIRED");
+  if (!stablePackage && await env.HUAU_DB.prepare(`SELECT 1 FROM payment_orders po
+    WHERE po.tournament_id=? AND po.status<>'cancelled'
+    AND (po.payer_profile_id=? OR EXISTS(SELECT 1 FROM payment_order_items i WHERE i.order_id=po.id AND i.player_profile_id=?))
+    AND (po.payer_profile_id IS NOT ? OR ${UNSAFE_MANUAL_ORDER_SQL}) LIMIT 1`).bind(tournamentId,profileId,profileId,profileId).first()) return fail("MANUAL_ADDITION_PAYMENT_REVIEW_REQUIRED");
+  const eventId=uuid(),entryId=uuid(),stamp=now();
+  // Repeat mutable admission checks in the same D1 transaction as the insert.
+  // Prior assignments are never deleted; duplicate/concurrent additions cannot pass this gate.
+  const gate = env.HUAU_DB.prepare(`INSERT INTO critical_audit_events (id,organization_id,tournament_id,actor_user_id,actor_type,action,entity_type,entity_id,summary,metadata_json,created_at)
+    SELECT ?,?,?,?,'user',?,'manual_registration',?,'Manual category added',?,?
+    FROM tournament_player_profiles p JOIN organization_people op ON op.id=p.organization_person_id
+    JOIN tournaments t ON t.id=p.tournament_id JOIN tournament_categories c ON c.tournament_id=t.id
+    LEFT JOIN tournament_settings ts ON ts.tournament_id=t.id
+    WHERE p.id=? AND t.id=? AND c.id=? AND op.organization_id=t.organizer_organization_id AND op.user_id IS NULL AND p.player_status='confirmed'
+      AND p.version=? AND COALESCE(op.sport_gender,'unspecified')=? AND c.entry_type=? AND c.competition_gender IS ? AND c.min_age IS ? AND c.max_age IS ? AND c.dupr_max IS ?
+      AND COALESCE(ts.dupr_required,0)=? AND ts.dupr_max IS ? AND COALESCE(ts.allow_no_dupr,0)=?
+      AND c.price_minor IS ? AND c.price_scope=? AND c.currency IS ?
+      AND COALESCE(ts.payment_type,'free')=? AND ts.base_fee_minor IS ? AND ts.extra_category_fee_minor IS ? AND ts.entry_fee_minor IS ?
+      AND t.status='registration_open' AND t.structure_locked=0 AND c.structure_locked=0 AND c.format_version_id IS NULL AND c.registration_status='open'
+      AND (ts.registration_close_at IS NULL OR ts.registration_close_at>=?)
+      AND (ts.max_categories_per_player IS NULL OR (SELECT COUNT(*) FROM tournament_player_categories WHERE player_profile_id=p.id)<ts.max_categories_per_player)
+      AND (SELECT COUNT(*) FROM tournament_player_categories WHERE player_profile_id=p.id)=?
+      AND ((? IS NOT NULL AND EXISTS(SELECT 1 FROM payment_orders po WHERE po.id=? AND po.version=? AND po.payer_profile_id=p.id AND po.status IN ('draft','awaiting_payment','pending_review','paid')))
+        OR (? IS NULL AND NOT EXISTS(SELECT 1 FROM payment_orders po WHERE po.tournament_id=t.id AND po.status<>'cancelled'
+          AND (po.payer_profile_id=p.id OR EXISTS(SELECT 1 FROM payment_order_items i WHERE i.order_id=po.id AND i.player_profile_id=p.id))
+          AND (po.payer_profile_id IS NOT p.id OR ${UNSAFE_MANUAL_ORDER_SQL}))))
+      AND NOT EXISTS(SELECT 1 FROM tournament_player_categories WHERE player_profile_id=p.id AND category_id=c.id)
+      AND NOT EXISTS(SELECT 1 FROM tournament_draw_sessions WHERE category_id=c.id)
+      AND NOT EXISTS(SELECT 1 FROM competitions WHERE category_id=c.id)
+      AND NOT EXISTS(SELECT 1 FROM tournament_entries e JOIN entry_members m ON m.entry_id=e.id WHERE e.category_id=c.id AND m.organization_person_id=p.organization_person_id AND e.status NOT IN ('withdrawn','rejected') AND m.status IN ('accepted','manual'))
+      AND (c.max_entries IS NULL OR (SELECT COUNT(*) FROM tournament_entries WHERE category_id=c.id AND status NOT IN ('waitlisted','withdrawn','rejected'))<c.max_entries)`)
+    .bind(eventId,tournament.organizerOrganizationId,tournamentId,actor.id,duprCode?"admin_manual_category_dupr_exception":"admin_manual_category_added",profileId,
+      JSON.stringify({profileId,categoryId,reason:duprCode?reason:null,duprCode}),stamp,profileId,tournamentId,categoryId,player.version,player.sportGender,category.entryType,category.competitionGender,category.minAge,category.maxAge,category.duprMax??null,settings.duprRequired,settings.duprMax,settings.allowNoDupr,category.priceMinor,category.priceScope,category.currency,settings.paymentType,settings.baseFeeMinor,settings.extraCategoryFeeMinor,settings.entryFeeMinor,stamp,Number(count?.count??0),stableOrder?.id??null,stableOrder?.id??null,stableOrder?.version??null,stableOrder?.id??null);
+  const statements:D1PreparedStatement[]=[gate,
+    env.HUAU_DB.prepare(`INSERT INTO tournament_player_categories (player_profile_id,category_id,partner_profile_id,created_at,updated_at) SELECT ?,?,NULL,?,? WHERE EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(profileId,categoryId,stamp,stamp,eventId)];
+  if (individual) {
+    statements.push(env.HUAU_DB.prepare(`INSERT INTO tournament_entries (id,category_id,entry_type,display_name,captain_user_id,status,waitlist_position,seed_rating,created_by_user_id,created_by_admin,source_kind,source_key,created_at,updated_at,version)
+      SELECT ?,?,'individual',?,NULL,'confirmed',NULL,?,?,1,'legacy_player',?,?,?,1 WHERE EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(entryId,categoryId,player.name,player.duprSingles,actor.id,profileId,stamp,stamp,eventId));
+    statements.push(env.HUAU_DB.prepare(`INSERT INTO entry_members (id,entry_id,organization_person_id,member_role,roster_slot,status,invited_user_id,accepted_at,created_at,updated_at)
+      SELECT ?,?,?,'captain',NULL,'manual',NULL,?,?,? WHERE EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(uuid(),entryId,player.personId,stamp,stamp,stamp,eventId));
+  }
+  statements.push(env.HUAU_DB.prepare(`UPDATE tournaments SET working_revision=working_revision+1,updated_at=? WHERE id=? AND EXISTS(SELECT 1 FROM critical_audit_events WHERE id=?)`).bind(stamp,tournamentId,eventId));
+  const results = await env.HUAU_DB.batch(statements);
+  if (Number(results[0]?.meta?.changes??0)!==1) return fail("MANUAL_CATEGORY_CHANGED_REFRESH");
+  await invalidatePublicParticipantsSnapshot(env,tournamentId);
+  return json({ok:true,...paymentResult},{status:201});
+}
+
 /** Cancel one ungrouped manual category, retaining the person and audit history.
  * Deliberately refuse any payment history or ambiguous base-package repricing. */
 async function adminCancelManualCategory(tournamentId: string, request: Request, env: Env, access: AccessHelpers): Promise<Response> {
@@ -3234,6 +3347,8 @@ export async function handleRegistrationApi(request: Request, env: Env, access: 
   const url = new URL(request.url);
   const adminDupr = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/participant-dupr-id$/);
   if (adminDupr && request.method === "POST") return adminCorrectDuprId(decodeURIComponent(adminDupr[1]!),request,env,access);
+  const manualAdd = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/manual-category-add$/);
+  if (manualAdd && request.method === "POST") return adminAddManualCategory(decodeURIComponent(manualAdd[1]!),request,env,access);
   const manualCancel = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/manual-category-cancel$/);
   if (manualCancel && request.method === "POST") return adminCancelManualCategory(decodeURIComponent(manualCancel[1]!),request,env,access);
   const adminLinked = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/linked-registration$/);
