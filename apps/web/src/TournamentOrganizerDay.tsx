@@ -1,3 +1,5 @@
+import { TournamentDayPrint } from "./TournamentDayPrint";
+import { printMatchCode, standardPrintKey, teamPrintKey } from "./TournamentDayPrintModel";
 import { AdminActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
@@ -230,6 +232,7 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
       </article>; })}
     </div>}
     {tab === "schedule" && <div className="organizer-day-stack">
+      <TournamentDayPrint snapshot={snapshot} locale={locale} revision={session.publishedRevision} dirty={session.dirty}/>
       <div className="organizer-day-tools"><h3>{tr(locale,"Cronograma por cancha y hora","Court-by-time schedule")}</h3><div className="td-segmented"><button type="button" className={mode==="grid"?"active":""} onClick={()=>setMode("grid")}>{tr(locale,"Grilla","Grid")}</button><button type="button" className={mode==="list"?"active":""} onClick={()=>setMode("list")}>{tr(locale,"Por horario","By time")}</button></div></div>
       {!scheduled.length && <article className="panel"><p>{tr(locale,"Todavía no se publicó un cronograma.","No schedule has been published yet.")}</p></article>}
       {byDay.map(([day, dayRows]) => { const courts = [...new Set(dayRows.map((r)=>text(r.courtLabel)).filter(Boolean))].sort((a,b)=>{ const na=Number(a.match(/\d+/)?.[0]??0),nb=Number(b.match(/\d+/)?.[0]??0); return na-nb||a.localeCompare(b); }); const times=[...new Set(dayRows.map((r)=>num(r.startAt)))].sort((a,b)=>a-b);return <article className="panel" key={day}><h3>{new Date(`${day}T12:00:00`).toLocaleDateString(locale==="es"?"es-UY":"en-US",{weekday:"long",day:"numeric",month:"long"})}</h3>
@@ -282,7 +285,7 @@ function OrganizerStandardForm({ match, locale, disabled, onSave }: { match: any
     } catch (e) { setError(e instanceof Error ? e.message : "RESULT_INVALID_SET"); }
   };
   return <form className="panel organizer-day-result-form" onSubmit={save}>
-    <div><small>{text(match.categoryName)} · {text(match.roundLabel ?? match.stage)} · {text(match.courtLabel)} · {match.scheduleStart ? hour(num(match.scheduleStart),locale) : "—"}</small><strong>{text(match.sideA)} <em>vs</em> {text(match.sideB)}</strong></div>
+    <div><small>{printMatchCode(standardPrintKey(match.categoryId,match.encounterId))} · {text(match.categoryName)} · {text(match.roundLabel ?? match.stage)} · {text(match.courtLabel)} · {match.scheduleStart ? hour(num(match.scheduleStart),locale) : "—"}</small><strong>{text(match.sideA)} <em>vs</em> {text(match.sideB)}</strong></div>
     <OrganizerScoreFields key={`${text(match.encounterId)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} {...(bestOf === 3 ? { sets: rows(match.sets) } : { single: { scoreA: match.scoreA ?? null, scoreB: match.scoreB ?? null } })}/>
     <AdminActionNotice locale={locale} busy={Boolean(false)} error={error} notice={""}/>
     <button disabled={disabled} className="light small">{match.status==="finished"?tr(locale,"Corregir local","Correct locally"):tr(locale,"Guardar local","Save locally")}</button>
@@ -299,7 +302,7 @@ function OrganizerTeamForm({ category, encounter, match, locale, disabled, onSav
     } catch(e){setError(e instanceof Error?e.message:"RESULT_INVALID_SET");}
   };
   return <form className="panel organizer-day-result-form" onSubmit={save}>
-    <div><small>{text(category.name)} · {text(encounter.roundLabel ?? encounter.stage)} · {text(match.rubberKey)}</small><strong>{text(encounter.sideA)} <em>vs</em> {text(encounter.sideB)}</strong></div>
+    <div><small>{printMatchCode(teamPrintKey(category.id,encounter.id,match.id))} · {text(category.name)} · {text(encounter.roundLabel ?? encounter.stage)} · {text(match.rubberKey)}</small><strong>{text(encounter.sideA)} <em>vs</em> {text(encounter.sideB)}</strong></div>
     <TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match}/>
     <OrganizerScoreFields key={`${text(match.id)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} sets={rows(match.sets)}/>
     <AdminActionNotice locale={locale} busy={Boolean(false)} error={error} notice={""}/>

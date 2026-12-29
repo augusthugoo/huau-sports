@@ -1,3 +1,4 @@
+import { resolveOperationalRest, operationalReservationMode } from "./TournamentDayScheduleDefaults";
 import { showActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { actualTeamPlayerIds } from "./TeamResultParticipants";
@@ -1719,8 +1720,18 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
         const old = previous[id] ?? {};
         const groupIndex = Math.max(0, groupOrder.indexOf(id));
         const finalIndex = Math.max(0, finalOrder.indexOf(id));
-        const groupMinimumRestMinutes = Math.max(0, Number(data.get(`groupMinRest:${id}`) ?? 0));
-        const finalMinimumRestMinutes = Math.max(0, Number(data.get(`finalMinRest:${id}`) ?? 0));
+        const groupRestDefaults = resolveOperationalRest(settings, old, "group");
+        const finalRestDefaults = resolveOperationalRest(settings, old, "final");
+        const groupMinimumRestMinutes = Math.max(0, Number(data.get(`groupMinRest:${id}`) ?? groupRestDefaults.minimum));
+        const finalMinimumRestMinutes = Math.max(0, Number(data.get(`finalMinRest:${id}`) ?? finalRestDefaults.minimum));
+        const groupReservationMode = operationalReservationMode(
+          data.get(`groupReservationMode:${id}`) ?? old.groupReservationMode ?? old.reservationMode,
+          Boolean(settings.schedulePolicy),
+        );
+        const finalReservationMode = operationalReservationMode(
+          data.get(`finalReservationMode:${id}`) ?? old.finalReservationMode ?? old.reservationMode,
+          Boolean(settings.schedulePolicy),
+        );
 
         const groupDate = String(data.get(`groupDate:${id}`) ?? "").trim() || null;
         const finalFollowsGroups = finalModes[id] === "after_groups";
@@ -1770,21 +1781,19 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
           groupMatchMinutes: Math.max(5, Number(data.get(`groupMinutes:${id}`) ?? settings.defaultMatchMinutes ?? 30)),
           finalMatchMinutes: Math.max(5, Number(data.get(`finalMinutes:${id}`) ?? data.get(`groupMinutes:${id}`) ?? settings.defaultMatchMinutes ?? 30)),
           groupMinimumRestMinutes,
-          groupPreferredRestMinutes: Math.max(groupMinimumRestMinutes, Number(data.get(`groupPreferredRest:${id}`) ?? groupMinimumRestMinutes)),
+          groupPreferredRestMinutes: Math.max(groupMinimumRestMinutes, Number(data.get(`groupPreferredRest:${id}`) ?? groupRestDefaults.preferred)),
           finalMinimumRestMinutes: finalFollowsGroups
             ? groupMinimumRestMinutes
             : finalMinimumRestMinutes,
           finalPreferredRestMinutes: finalFollowsGroups
-            ? Math.max(groupMinimumRestMinutes, Number(data.get(`groupPreferredRest:${id}`) ?? groupMinimumRestMinutes))
-            : Math.max(finalMinimumRestMinutes, Number(data.get(`finalPreferredRest:${id}`) ?? finalMinimumRestMinutes)),
+            ? Math.max(groupMinimumRestMinutes, Number(data.get(`groupPreferredRest:${id}`) ?? groupRestDefaults.preferred))
+            : Math.max(finalMinimumRestMinutes, Number(data.get(`finalPreferredRest:${id}`) ?? finalRestDefaults.preferred)),
           groupReservedCourts,
           finalReservedCourts,
           groupMaxConcurrentCourts: groupReservedCourts,
           finalMaxConcurrentCourts: finalReservedCourts,
-          groupReservationMode: String(data.get(`groupReservationMode:${id}`) ?? "strict") === "flexible" ? "flexible" : "strict",
-          finalReservationMode: finalFollowsGroups
-            ? String(data.get(`groupReservationMode:${id}`) ?? "strict") === "flexible" ? "flexible" : "strict"
-            : String(data.get(`finalReservationMode:${id}`) ?? "strict") === "flexible" ? "flexible" : "strict",
+          groupReservationMode,
+          finalReservationMode: finalFollowsGroups ? groupReservationMode : finalReservationMode,
           groupSequence: String(data.get(`groupSequence:${id}`) ?? old.groupSequence ?? old.sequence ?? "rounds"),
           finalSequence: String(data.get(`finalSequence:${id}`) ?? old.finalSequence ?? old.sequence ?? "rounds"),
           allowedCourts: parseCourtList(String(data.get(`allowed:${id}`) ?? "")),
@@ -1845,23 +1854,15 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
         ? rule.groupMatchMinutes ?? settings.defaultMatchMinutes ?? 30
         : rule.finalMatchMinutes ?? rule.groupMatchMinutes ?? settings.defaultMatchMinutes ?? 30,
     );
-    const minRest = Number(
-      isGroup
-        ? rule.groupMinimumRestMinutes ?? settings.scheduleMinimumRestMinutes ?? 0
-        : rule.finalMinimumRestMinutes ?? settings.scheduleMinimumRestMinutes ?? 0,
-    );
-    const preferredRest = Number(
-      isGroup
-        ? rule.groupPreferredRestMinutes ?? settings.schedulePreferredRestMinutes ?? Math.max(minRest, 25)
-        : rule.finalPreferredRestMinutes ?? settings.schedulePreferredRestMinutes ?? Math.max(minRest, 25),
-    );
+    const { minimum: minRest, preferred: preferredRest } =
+      resolveOperationalRest(settings, rule, phase);
     const reservedCourts = isGroup
       ? rule.groupReservedCourts ?? rule.groupMaxConcurrentCourts ?? rule.maxConcurrentCourts ?? ""
       : rule.finalReservedCourts ?? rule.finalMaxConcurrentCourts ?? rule.maxConcurrentCourts ?? "";
-    const reservationMode = String(
-      isGroup
-        ? rule.groupReservationMode ?? rule.reservationMode ?? "strict"
-        : rule.finalReservationMode ?? rule.reservationMode ?? "strict",
+    const reservationMode = operationalReservationMode(
+      isGroup ? rule.groupReservationMode ?? rule.reservationMode
+        : rule.finalReservationMode ?? rule.reservationMode,
+      Boolean(settings.schedulePolicy),
     );
     const finalPlan = !isGroup
       ? standardFinalPlan(snapshot, id)
@@ -1976,7 +1977,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
 
     <div className="epic-policy-legend">
       <span><b>{tr(locale,"DURO","HARD")}</b>{tr(locale,"ventana del día · ancla · descanso mínimo · reserva estricta de canchas","day window · anchor · minimum rest · strict court reservation")}</span>
-      <span><b>{tr(locale,"FLEXIBLE","FLEXIBLE")}</b>{tr(locale,"permite prestar huecos de una reserva; usalo sólo cuando realmente quieras mezclar categorías","allows reservation gaps to be lent; use only when you really want categories mixed")}</span>
+      <span><b>{tr(locale,"FLEXIBLE","FLEXIBLE")}</b>{tr(locale,"permite prestar huecos de una reserva mientras otra categoría descansa","allows reservation gaps to be used while another category rests")}</span>
     </div>
 
     <form onSubmit={save} onWheelCapture={preventScheduleWheelMutation} className="td-stack">

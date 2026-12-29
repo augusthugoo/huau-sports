@@ -665,3 +665,17 @@ it("shrinks an adaptive strict reservation by structural round without leaking t
     ),
   ).toBe(true);
 });
+
+it("respects both categories' hard rest irrespective of assignment order", () => {
+  for (const [leftRest,rightRest] of [[20,0],[0,20]] as const) {
+    const result = generateGlobalTournamentSchedule({
+      settings: { ...base, courtCount: 2, minimumRestSlots: 0, preferredRestSlots: 0 },
+      units: [
+        standard("a", "A", ["p1", "p2"], { durationMinutes: 20, minimumRestMinutes: leftRest, preferredRestMinutes: leftRest }),
+        standard("b", "B", ["p1", "p3"], { durationMinutes: 20, minimumRestMinutes: rightRest, preferredRestMinutes: rightRest }),
+      ],
+    });
+    expect(result.complete).toBe(true);
+    expect(result.assignments[1]!.startAt - result.assignments[0]!.endAt).toBeGreaterThanOrEqual(20 * 60_000);
+  }
+});

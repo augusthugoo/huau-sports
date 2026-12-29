@@ -1,4 +1,5 @@
-import { emptyRankingCatalog, MAX_RANKING_BYTES, publicRankingCatalog, rankingCatalogsEqual, validateRankingCatalog, type RankingCatalog } from "../RankingsModel";
+import { emptyRankingCatalog, MAX_RANKING_BYTES, publicRankingCatalog, rankingCatalogsEqual, checkRankingCatalog, validateRankingCatalog, type RankingCatalog } from "../RankingsModel";
+import { rankingCoverExists, rankingCoverResponse, uploadRankingCover } from "./ranking-cover";
 
 type AccessHelpers = {
   requireUser: (request: Request, env: Env) => Promise<{ id: string; name: string; email: string } | null>;
@@ -69,6 +70,18 @@ const validRevision = (value: unknown): value is string | null =>
 
 export async function handleRankingsApi(request: Request, env: Env, url: URL, access: AccessHelpers): Promise<Response | null> {
   const path = url.pathname;
+  const publicCover = path.match(/^\/api\/public\/rankings\/([a-zA-Z0-9_-]{1,64})\/cover\/([0-9a-f]{64})$/);
+  const adminUpload = path.match(/^\/api\/platform\/rankings\/([a-zA-Z0-9_-]{1,64})\/cover$/);
+  const adminCover = path.match(/^\/api\/platform\/rankings\/([a-zA-Z0-9_-]{1,64})\/cover\/([0-9a-f]{64})$/);
+  if (publicCover) {
+    if (request.method !== "GET") return fail("METHOD_NOT_ALLOWED", 405);
+    try {
+      const published = await snapshot(env, RANKINGS_PUBLISHED_KEY);
+      const series = published.value.catalog.series.find(item => item.id === publicCover[1]);
+      if (!series?.coverId || series.coverId !== publicCover[2]) return fail("RANKING_NOT_FOUND", 404);
+      return (await rankingCoverResponse(env, series.id, series.coverId)) ?? fail("RANKING_NOT_FOUND", 404);
+    } catch { return fail("RANKINGS_UNAVAILABLE", 503); }
+  }
   const publicSeries = path.match(/^\/api\/public\/rankings\/([a-zA-Z0-9_-]{1,64})$/);
   if (path === "/api/public/rankings" || publicSeries) {
     if (request.method !== "GET") return fail("METHOD_NOT_ALLOWED", 405);
@@ -78,17 +91,21 @@ export async function handleRankingsApi(request: Request, env: Env, url: URL, ac
         const series = published.value.catalog.series.find(item => item.id === publicSeries[1]);
         return series ? json({ ok: true, series, publishedAt: published.value.publishedDates?.[series.id] ?? published.value.updatedAt }) : fail("RANKING_NOT_FOUND", 404);
       }
-      return json({ ok: true, series: published.value.catalog.series.map(({ id, name, season, divisions }) => ({ id, name, season, divisionCount: divisions.length })), publishedAt: published.value.updatedAt });
+      return json({ ok: true, series: published.value.catalog.series.map(({ id, name, season, divisions, coverId }) => ({ id, name, season, divisionCount: divisions.length, ...(coverId ? { coverId } : {}) })), publishedAt: published.value.updatedAt });
     } catch {
       return fail("RANKINGS_UNAVAILABLE", 503);
     }
   }
-  if (![ "/api/platform/rankings", "/api/platform/rankings/draft", "/api/platform/rankings/publish" ].includes(path)) return null;
+  if (!adminUpload && !adminCover && ![ "/api/platform/rankings", "/api/platform/rankings/draft", "/api/platform/rankings/publish" ].includes(path)) return null;
   const user = await access.requireUser(request, env);
   if (!user) return fail("UNAUTHENTICATED", 401);
   if (!(await access.isPlatformAdmin(user.id, user.email, env))) return fail("FORBIDDEN", 403);
 
   try {
+    if (adminCover) {
+      if (request.method !== "GET") return fail("METHOD_NOT_ALLOWED", 405);
+      return (await rankingCoverResponse(env, adminCover[1]!, adminCover[2]!)) ?? fail("RANKING_NOT_FOUND", 404);
+    }
     if (path === "/api/platform/rankings" && request.method === "GET") {
       const [draft, published] = await Promise.all([snapshot(env, RANKINGS_DRAFT_KEY), snapshot(env, RANKINGS_PUBLISHED_KEY)]);
       return json({ ok: true, draft: draft.value.catalog, draftRevision: draft.revision,
@@ -97,11 +114,20 @@ export async function handleRankingsApi(request: Request, env: Env, url: URL, ac
     }
 
     if (request.headers.get("origin") && request.headers.get("origin") !== url.origin) return fail("FORBIDDEN", 403);
+    if (adminUpload) {
+      if (request.method !== "PUT") return fail("METHOD_NOT_ALLOWED", 405);
+      const result = await uploadRankingCover(request, env, adminUpload[1]!);
+      return "coverId" in result ? json({ ok: true, coverId: result.coverId }) : fail(result.code, result.status);
+    }
     if (path === "/api/platform/rankings/draft" && request.method === "PUT") {
       const input = await readInput(request);
-      if (!input || !validRevision(input.draftRevision)) return fail("RANKINGS_INVALID", 400);
-      const catalog = validateRankingCatalog(input.catalog);
-      if (!catalog) return fail("RANKINGS_INVALID", 400);
+      if (!input) return fail("RANKINGS_REQUEST_INVALID", 400);
+      if (!validRevision(input.draftRevision)) return fail("RANKINGS_REVISION_INVALID", 400);
+      const checked = checkRankingCatalog(input.catalog);
+      if (!checked.ok) return json({ ok: false, code: "RANKINGS_INVALID", issue: checked.issue }, 400);
+      const catalog = checked.value;
+      const references = catalog.series.filter(item => item.coverId !== undefined);
+      if (!(await Promise.all(references.map(item => rankingCoverExists(env, item.id, item.coverId!)))).every(Boolean)) return fail("RANKINGS_COVER_MISSING", 400);
       const written = await conditionalWrite(env, RANKINGS_DRAFT_KEY, { version: 1, catalog, updatedAt: Date.now() }, input.draftRevision);
       if (!written) return fail("RANKINGS_STALE", 409);
       return json({ ok: true, catalog, draftRevision: written.etag });
@@ -109,8 +135,9 @@ export async function handleRankingsApi(request: Request, env: Env, url: URL, ac
 
     if (path === "/api/platform/rankings/publish" && request.method === "POST") {
       const input = await readInput(request);
-      if (!input || !validRevision(input.draftRevision) || !validRevision(input.publishedRevision) ||
-          typeof input.seriesId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(input.seriesId) ||
+      if (!input) return fail("RANKINGS_REQUEST_INVALID", 400);
+      if (!validRevision(input.draftRevision) || !validRevision(input.publishedRevision)) return fail("RANKINGS_REVISION_INVALID", 400);
+      if (typeof input.seriesId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(input.seriesId) ||
           (input.action !== "publish" && input.action !== "unpublish")) return fail("RANKINGS_INVALID", 400);
       const [draft, published] = await Promise.all([snapshot(env, RANKINGS_DRAFT_KEY), snapshot(env, RANKINGS_PUBLISHED_KEY)]);
       if (draft.revision !== input.draftRevision || published.revision !== input.publishedRevision) return fail("RANKINGS_STALE", 409);
@@ -121,6 +148,7 @@ export async function handleRankingsApi(request: Request, env: Env, url: URL, ac
       if (input.action === "publish") {
         const selected = publicRankingCatalog(draft.value.catalog).series.find(item => item.id === seriesId);
         if (!selected) return fail("RANKINGS_EMPTY", 400);
+        if (selected.coverId && !(await rankingCoverExists(env, selected.id, selected.coverId))) return fail("RANKINGS_COVER_MISSING", 400);
         // Keep unrelated series exactly as published; publishing one must not expose other drafts.
         const previousIndex = published.value.catalog.series.findIndex(item => item.id === seriesId);
         series = [...series];
@@ -129,8 +157,9 @@ export async function handleRankingsApi(request: Request, env: Env, url: URL, ac
       } else if (series.length === published.value.catalog.series.length) {
         return fail("RANKING_NOT_FOUND", 404);
       }
-      const catalog = validateRankingCatalog({ series });
-      if (!catalog) return fail("RANKINGS_INVALID", 400);
+      const checked = checkRankingCatalog({ series });
+      if (!checked.ok) return json({ ok: false, code: "RANKINGS_INVALID", issue: checked.issue }, 400);
+      const catalog = checked.value;
       const written = await conditionalWrite(env, RANKINGS_PUBLISHED_KEY, { version: 1, catalog, updatedAt: publishedAt, publishedDates }, input.publishedRevision);
       if (!written) return fail("RANKINGS_STALE", 409);
       return json({ ok: true, publishedRevision: written.etag, publishedAt, publishedCatalog: catalog });

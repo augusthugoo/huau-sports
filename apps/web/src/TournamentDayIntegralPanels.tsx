@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { TournamentDaySuspensionPanel } from "./TournamentDaySuspensionPanel";
 import { useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import type { Locale } from "./i18n";
@@ -344,7 +345,7 @@ function scheduleDayHeading(locale: Locale, day: string) {
   );
 }
 
-export function IntegralSchedulePanel({ locale, snapshot, mutate }: { locale: Locale; snapshot: TournamentDayReformSnapshot; mutate: DayMutate }) {
+export function IntegralSchedulePanel({ locale, snapshot, mutate, allowSuspension = false, onDownloadBackup }: { locale: Locale; snapshot: TournamentDayReformSnapshot; mutate: DayMutate; allowSuspension?: boolean; onDownloadBackup?: () => void }) {
   const schedule=[...(snapshot.workspace.schedule.schedule as any[])].sort((a,b)=>Number(a.startAt)-Number(b.startAt)||String(a.courtLabel).localeCompare(String(b.courtLabel)));
   const scheduleMeta=ensureDayLocalMeta(snapshot).schedule;
   const settings=snapshot.workspace.core.settings as any;
@@ -425,7 +426,8 @@ export function IntegralSchedulePanel({ locale, snapshot, mutate }: { locale: Lo
     <article className="panel td-dense-panel">
       <div className="panel-title"><div><div className="eyebrow">CRONOGRAMA GENERADO</div><h2>{tr(locale,"Operación por cancha y hora","Court-by-time operation")}</h2></div><span>{realBlocks} {tr(locale,"reales","real")} · {provisionalBlocks} {tr(locale,"reservas finales","final reservations")}</span></div>
       {schedulePlanDirty?<div className="td-schedule-dirty"><b>{tr(locale,"PLAN MODIFICADO","PLAN CHANGED")}</b><span>{tr(locale,"El cronograma visible todavía no refleja el último Plan Operativo. Regenerá antes de evaluarlo.","The visible schedule does not yet reflect the latest Operational Plan. Regenerate before evaluating it.")}</span></div>:null}
-      <div className="form-actions"><button className="light" onClick={()=>void mutate(next=>{regenerateGlobalSchedule(next)},tr(locale,"Cronograma global regenerado.","Global schedule regenerated."))}>{tr(locale,"Regenerar cronograma completo","Regenerate complete schedule")}</button><button className="ghost" onClick={()=>void mutate(next=>{regenerateGlobalSchedule(next,{onlyUnlocked:true})},tr(locale,"Se regeneró sólo lo no bloqueado.","Only unlocked blocks were regenerated."))}>{tr(locale,"Regenerar solo no bloqueados","Regenerate unlocked only")}</button></div>
+      {scheduleMeta.suspensionApplied ? <p className="warning-line">{tr(locale,"Hay una contingencia aplicada. Para proteger el historial y las ventanas de traslado, no regeneres ni edites partidos individuales. Usá una nueva previsualización o recuperá el respaldo.","A contingency has been applied. To protect history and carryover windows, do not regenerate or edit individual matches. Use a new preview or recover the backup.")}</p> : null}
+      <div className="form-actions"><button className="light" disabled={Boolean(scheduleMeta.suspensionApplied)} onClick={()=>void mutate(next=>{regenerateGlobalSchedule(next)},tr(locale,"Cronograma global regenerado.","Global schedule regenerated."))}>{tr(locale,"Regenerar cronograma completo","Regenerate complete schedule")}</button><button className="ghost" disabled={Boolean(scheduleMeta.suspensionApplied)} onClick={()=>void mutate(next=>{regenerateGlobalSchedule(next,{onlyUnlocked:true})},tr(locale,"Se regeneró sólo lo no bloqueado.","Only unlocked blocks were regenerated."))}>{tr(locale,"Regenerar solo no bloqueados","Regenerate unlocked only")}</button></div>
       <p className="muted">{tr(locale,"El motor respeta las reservas del Plan Operativo, cruces de jugadores, descansos y dependencias. Una cancha libre puede ser intencional si pertenece a una reserva estricta.","The engine respects Operational Plan reservations, participant overlaps, rest and dependencies. An idle court can be intentional when it belongs to a strict reservation.")}</p>
       <div className="td-schedule-authority-note"><b>{tr(locale,"La configuración vive en Plan Operativo","Configuration lives in Operational Plan")}</b><span>{tr(locale,"Acá sólo regenerás, revisás conflictos y editás excepciones puntuales. No hay una segunda ventana global que mantener.","Here you only regenerate, review conflicts and edit specific exceptions. There is no second global window to maintain.")}</span></div>
       {conflicts.length ? <details className="td-conflict-summary"><summary><div><b>{rootConflicts.length} {tr(locale,"problema(s) raíz","root issue(s)")} · {cascadeConflicts.length} {tr(locale,"consecuencia(s)","downstream consequence(s)")}</b><span>{tr(locale,"Primero resolvé capacidad/ventanas. Las dependencias posteriores pueden caer sólo porque una ronda anterior no entró.","Resolve capacity/windows first. Later dependencies may fail only because an earlier round did not fit.")}</span></div><em>{tr(locale,"Ver detalles","Details")}</em></summary><div className="td-conflict-details">{rootConflicts.map((conflict,index)=><div className="warning-line" key={`root-${conflict.code}-${index}`}><b>{conflict.code}</b> · {conflict.message}</div>)}{cascadeConflicts.length?<div className="td-conflict-cascade"><strong>{tr(locale,"Consecuencias por dependencia","Dependency consequences")}</strong>{cascadeConflicts.map((conflict,index)=><div className="warning-line" key={`cascade-${index}`}><b>{conflict.code}</b> · {conflict.message}</div>)}</div>:null}</div></details> : null}
@@ -464,6 +466,7 @@ export function IntegralSchedulePanel({ locale, snapshot, mutate }: { locale: Lo
         </section>)}
       </div>}
     </article>
+    {allowSuspension && onDownloadBackup ? <TournamentDaySuspensionPanel locale={locale} snapshot={snapshot} mutate={mutate} onDownloadBackup={onDownloadBackup} /> : null}
     <article className="panel td-schedule-constraints">
       <div className="panel-title"><div><div className="eyebrow">RESTRICCIONES MANUALES</div><h2>{tr(locale,"Canchas cerradas y descansos","Closed courts & breaks")}</h2></div></div>
       <div className="td-constraint-grid">
@@ -472,7 +475,7 @@ export function IntegralSchedulePanel({ locale, snapshot, mutate }: { locale: Lo
       </div>
       <div className="td-chip-list">{scheduleMeta.closedCourts.map((item,index)=><span key={`court-${index}`}>Cancha {item.court} · {new Date(item.startAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}–{new Date(item.endAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})} · {item.label}</span>)}{scheduleMeta.breaks.map((item,index)=><span key={`break-${index}`}>{item.label} · {new Date(item.startAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}–{new Date(item.endAt).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>)}</div>
     </article>
-    <details className="td-schedule-fine-edit"><summary>{tr(locale,"Edición fina por partido / serie","Fine edit by match / encounter")}</summary><div className="td-schedule-list">{blocks.map(([blockId,rows])=><ScheduleBlock key={blockId} blockId={blockId} rows={rows} locale={locale} mutate={mutate}/>)}</div></details>
+    {!scheduleMeta.suspensionApplied ? <details className="td-schedule-fine-edit"><summary>{tr(locale,"Edición fina por partido / serie","Fine edit by match / encounter")}</summary><div className="td-schedule-list">{blocks.map(([blockId,rows])=><ScheduleBlock key={blockId} blockId={blockId} rows={rows} locale={locale} mutate={mutate}/>)}</div></details> : null}
   </section>;
 }
 

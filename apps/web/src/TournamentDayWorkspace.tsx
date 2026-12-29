@@ -1,3 +1,5 @@
+import { TournamentDayPrint } from "./TournamentDayPrint";
+import { printMatchCode, standardPrintKey, teamPrintKey } from "./TournamentDayPrintModel";
 import { AdminActionNotice } from "./AdminActionNotice";
 import { DuprExportPanel } from "./DuprExportPanel";
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -882,8 +884,9 @@ export function TournamentDayWorkspace(props: Props) {
 
       {tab === "schedule" ? (
         <section className="td-stack">
+          <TournamentDayPrint snapshot={snapshot} locale={locale} revision={session.publishedRevision} dirty={session.dirty} qa={Boolean((snapshot as TournamentDayReformSnapshot).localMeta?.qaFixture)}/>
           <EpicSchedulePolicyPanel locale={locale} snapshot={snapshot as TournamentDayReformSnapshot} mutate={mutate} />
-          <IntegralSchedulePanel locale={locale} snapshot={snapshot as TournamentDayReformSnapshot} mutate={mutate} />
+          <IntegralSchedulePanel locale={locale} snapshot={snapshot as TournamentDayReformSnapshot} mutate={mutate} allowSuspension={!operatorToken} onDownloadBackup={exportLocal} />
         </section>
       ) : null}
 
@@ -1922,7 +1925,7 @@ function StandardResultCard({
   };
   return (
     <form className={`td-result-card ${match.status === "finished" ? "done" : ""}`} onSubmit={save}>
-      <div><span>{match.categoryName} · {match.roundLabel ?? match.stage}</span><strong>{match.sideA} <em>vs</em> {match.sideB}</strong>{match.scheduleStart ? <small>{dt(Number(match.scheduleStart))} · {match.courtLabel ?? "—"}</small> : null}</div>
+      <div><span>{printMatchCode(standardPrintKey(match.categoryId,match.encounterId))} · {match.categoryName} · {match.roundLabel ?? match.stage}</span><strong>{match.sideA} <em>vs</em> {match.sideB}</strong>{match.scheduleStart ? <small>{dt(Number(match.scheduleStart))} · {match.courtLabel ?? "—"}</small> : null}</div>
       <ScoreInputs
         prefix="score"
         bestOf={Number(match.bestOf)}
@@ -1967,7 +1970,7 @@ function TeamResultCard({
   };
   return (
     <form className={`td-result-card ${match.status === "finished" ? "done" : ""}`} onSubmit={save}>
-      <div><span>{category.name} · {match.rubberKey} · {match.status}</span><strong>{encounter.sideA} <em>vs</em> {encounter.sideB}</strong>{match.scheduleStart ? <small>{dt(Number(match.scheduleStart))} · {match.courtLabel ?? "—"}</small> : null}</div>
+      <div><span>{printMatchCode(teamPrintKey(category.id,encounter.id,match.id))} · {category.name} · {match.rubberKey} · {match.status}</span><strong>{encounter.sideA} <em>vs</em> {encounter.sideB}</strong>{match.scheduleStart ? <small>{dt(Number(match.scheduleStart))} · {match.courtLabel ?? "—"}</small> : null}</div>
       <TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match} />
       <ScoreInputs prefix="score" bestOf={Number(match.bestOf)} sets={match.sets} />
       <button className={match.status === "finished" ? "ghost small" : "light small"} disabled={!ready || match.status === "skipped" || match.status === "pending"}>{match.status === "finished" ? tr(locale, "Corregir local", "Correct locally") : tr(locale, "Guardar local", "Save locally")}</button>

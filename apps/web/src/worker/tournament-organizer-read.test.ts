@@ -84,6 +84,15 @@ describe("HUAU organizer Lote B1 — isolated financial read access", () => {
     expect(body).not.toHaveProperty("mercadoPagoConfigured");
     expect(body).not.toHaveProperty("refunds");
   });
+  it("loads a scoped roster with a bounded set of read-only queries", async () => {
+    const { env, selects }=mockEnv("allowed");
+    const response=await handleRegistrationApi(req("/api/organizer/tournaments/t1/registrations"),env,organizer);
+    expect(response?.status).toBe(200);
+    expect(await response!.json()).toMatchObject({registrations:[]});
+    expect(selects).toHaveLength(5); // tournament, permission, 3 bulk roster sources
+    expect(selects.every(s=>/^\s*SELECT/i.test(s))).toBe(true);
+    expect(selects.slice(2).every(s=>s.includes("tournament_id=?"))).toBe(true);
+  });
   it("rejects private payment proof for an unauthorized organizer", async () => {
     const { env } = mockEnv();
     const response = await handlePaymentApi(req("/api/payment-proofs/p1"), env, organizer);

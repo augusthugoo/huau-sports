@@ -30,3 +30,5 @@
 .huau-console-v3 .organizer-console .organizer-public-link:hover,.huau-console-v3 .organizer-console .tournament-card:hover { border-color:var(--h3-ink); }
 @media(max-width:760px){.huau-console-v3 .organizer-console .organizer-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.huau-console-v3 .organizer-console .organizer-person-card .payment-order-head{flex-wrap:wrap}.huau-console-v3 .organizer-console .organizer-person-card .payment-order-head>div:last-child{align-items:flex-start;text-align:left}}
 @media(max-width:480px){.huau-console-v3 .organizer-console .organizer-kpis{grid-template-columns:1fr}.huau-console-v3 .organizer-console .organizer-filter-row{display:grid}.huau-console-v3 .organizer-console .tournament-card{display:grid}.huau-console-v3 .organizer-console .organizer-card-actions>*{flex:1 1 auto}}
+
+.huau-console-v3 .organizer-console .organizer-category { display:grid;gap:10px;border-top:1px solid var(--h3-border);padding-top:12px;min-width:0;overflow-wrap:anywhere; }

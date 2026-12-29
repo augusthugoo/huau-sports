@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { resolveOperationalRest } from "./TournamentDayScheduleDefaults";
 import { actualTeamPlayerIds } from "./TeamResultParticipants";
 import {
   buildCompetitionFromGroups,
@@ -79,6 +80,7 @@ export type DayLocalMeta = {
     closedCourts: GlobalScheduleClosedCourt[];
     breaks: GlobalScheduleBreak[];
     lastConflicts: GlobalScheduleConflict[];
+    suspensionApplied?: boolean;
   };
   publicDirty: DayPublicDirty;
   adminBase: {
@@ -723,6 +725,7 @@ export function setCategoryScheduleDate(
   categoryId: string,
   targetDate: string,
 ) {
+  if (ensureDayLocalMeta(snapshot).schedule.suspensionApplied) throw new Error("SUSPENSION_USE_PREVIEW_OR_BACKUP");
   const normalized = String(targetDate ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(normalized)) {
     throw new Error("SCHEDULE_CATEGORY_DATE_INVALID");
@@ -1012,18 +1015,8 @@ function applySchedulePolicy(
       ),
     );
 
-    const minimumRestMinutes = Math.max(
-      0,
-      Number(postGroup
-        ? rule.finalMinimumRestMinutes ?? settings.scheduleMinimumRestMinutes ?? 0
-        : rule.groupMinimumRestMinutes ?? settings.scheduleMinimumRestMinutes ?? 0),
-    );
-    const preferredRestMinutes = Math.max(
-      minimumRestMinutes,
-      Number(postGroup
-        ? rule.finalPreferredRestMinutes ?? settings.schedulePreferredRestMinutes ?? minimumRestMinutes
-        : rule.groupPreferredRestMinutes ?? settings.schedulePreferredRestMinutes ?? minimumRestMinutes),
-    );
+    const { minimum: minimumRestMinutes, preferred: preferredRestMinutes } =
+      resolveOperationalRest(settings, rule, postGroup ? "final" : "group");
 
     const preferredRestSlots = Math.max(
       Number(unit.minimumRestSlots ?? 0),
@@ -1556,7 +1549,7 @@ export function setDayTeamCourts(snapshot: TournamentDayReformSnapshot, category
   markStructureDirty(snapshot);
 }
 
-function globalUnits(snapshot: TournamentDayReformSnapshot): GlobalScheduleUnit[] {
+function globalUnits(snapshot: TournamentDayReformSnapshot, includeCompletedStandard = false): GlobalScheduleUnit[] {
   const settings = snapshot.workspace.core.settings as any;
   const categories = new Map((snapshot.workspace.core.categories as any[]).map((category) => [String(category.id), category] as const));
   const units: GlobalScheduleUnit[] = [];
@@ -1571,7 +1564,7 @@ function globalUnits(snapshot: TournamentDayReformSnapshot): GlobalScheduleUnit[
   const standardByCategory = new Map((snapshot.workspace.standard.competitions as any[]).map((competition) => [String(competition.categoryId), competition] as const));
 
   for (const match of snapshot.workspace.standard.matches as any[]) {
-    if (["bye", "skipped", "finished"].includes(String(match.status))) continue;
+    if (["bye", "skipped"].includes(String(match.status)) || (!includeCompletedStandard && String(match.status) === "finished")) continue;
     const category = categories.get(String(match.categoryId));
     const competition = standardByCategory.get(String(match.categoryId));
     const encounter = competition?.encounters?.find((row: any) => String(row.id) === String(match.encounterId));
@@ -1740,7 +1733,18 @@ function globalUnits(snapshot: TournamentDayReformSnapshot): GlobalScheduleUnit[
       });
     }
   }
-  return applySchedulePolicy(snapshot, units);
+  const configured = applySchedulePolicy(snapshot, units);
+  // An approved cross-day contingency has a per-match operating window;
+  // retain category/phase policy for every other row.
+  const overrides = new Map((snapshot.workspace.schedule.schedule as any[])
+    .filter(row=>row.suspensionWindow)
+    .map(row=>[String(row.scheduleUnitId), row.suspensionWindow as DaySuspensionWindow] as const));
+  return configured.map(unit => {
+    const window = overrides.get(unit.id);
+    if (!window) return unit;
+    return { ...unit, date: window.date, notBefore: window.notBefore,
+      notAfter: window.notAfter, allowedCourts: [...window.allowedCourts] };
+  });
 }
 
 function lockedUnits(snapshot: TournamentDayReformSnapshot, units: GlobalScheduleUnit[]): GlobalScheduleLock[] {
@@ -1770,6 +1774,7 @@ function lockedUnits(snapshot: TournamentDayReformSnapshot, units: GlobalSchedul
 }
 
 export function regenerateGlobalSchedule(snapshot: TournamentDayReformSnapshot, options: { onlyUnlocked?: boolean } = {}) {
+  if (ensureDayLocalMeta(snapshot).schedule.suspensionApplied) throw new Error("SUSPENSION_USE_PREVIEW_OR_BACKUP");
   const units = globalUnits(snapshot);
   const settings = snapshot.workspace.core.settings as any;
   const tournament = snapshot.workspace.core.tournament as any;
@@ -1891,6 +1896,349 @@ export function regenerateGlobalSchedule(snapshot: TournamentDayReformSnapshot, 
   return result;
 }
 
+export type DaySuspensionWindow = {
+  date: string;
+  notBefore: string;
+  notAfter: string;
+  allowedCourts: number[];
+};
+
+export type DaySuspensionInput = {
+  date: string;
+  stoppedAt: string;
+  resumeAt: string;
+  resumeDate?: string;
+  resumeEnd?: string;
+  targetCourts?: number[];
+
+  scope: "overlap" | "remaining_day";
+  confirmedStopped: boolean;
+};
+
+export type DaySuspensionMove = {
+  rowId: string;
+  unitId: string;
+  category: string;
+  name: string;
+  oldCourt: string;
+  court: string;
+  oldStartAt: number;
+  oldEndAt: number;
+  startAt: number;
+  endAt: number;
+  window?: DaySuspensionWindow;
+};
+
+export type DaySuspensionPreview = {
+  input: DaySuspensionInput;
+  // Local-only, never published or stored with the schedule. Exact comparison
+  // rejects concurrent result, plan, participant or calendar edits.
+  source: string;
+  moves: DaySuspensionMove[];
+  affectedCount: number;
+  frozenCount: number;
+  earliestResume: number;
+  conflicts: string[];
+  canApply: boolean;
+};
+
+function suspensionDateTime(date: string, clock: string, timezone: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(clock)) {
+    throw new Error("SUSPENSION_INVALID_TIME");
+  }
+  const at = new Date(`${date}T${clock}:00`);
+  if (!Number.isFinite(at.getTime())) throw new Error("SUSPENSION_INVALID_TIME");
+  const actual = new Intl.DateTimeFormat("en-CA", {
+    ...(timezone ? { timeZone: timezone } : {}),
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(at);
+  const value = (type: string) => actual.find(part => part.type === type)?.value;
+  if (`${value("year")}-${value("month")}-${value("day")}T${value("hour")}:${value("minute")}` !== `${date}T${clock}`) {
+    // The existing scheduler uses the browser timezone for its local day.
+    // Refuse an ambiguous input instead of changing historical timestamps.
+    throw new Error("SUSPENSION_TIMEZONE_OR_DATE_MISMATCH");
+  }
+  return at.getTime();
+}
+
+const suspensionMs = (value: unknown) => {
+  const raw = Number(value);
+  return raw < 10_000_000_000 ? raw * 1000 : raw;
+};
+const suspensionClock = (at: number) => {
+  const local = new Date(at);
+  return `${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
+};
+const suspensionDay = (at: number) => {
+  const local = new Date(at);
+  return `${local.getFullYear()}-${String(local.getMonth() + 1).padStart(2, "0")}-${String(local.getDate()).padStart(2, "0")}`;
+};
+
+/**
+ * An explicitly bounded Standard contingency. Does not mutate the supplied
+ * snapshot. Cross-day carryover is opt-in with a destination time/court window.
+ * Team/partial suspensions require a rubber-level actual-play timeline.
+ */
+export function previewDaySuspension(
+  original: TournamentDayReformSnapshot,
+  input: DaySuspensionInput,
+): DaySuspensionPreview {
+  const source = JSON.stringify(original);
+  const result: DaySuspensionPreview = {
+    input: cloneDay(input), source, moves: [], affectedCount: 0, frozenCount: 0,
+    earliestResume: 0, conflicts: [], canApply: false,
+  };
+  const reject = (message: string) => {
+    result.conflicts.push(message);
+    return result;
+  };
+
+  if (!input.confirmedStopped) return reject("SUSPENSION_CONFIRM_STOPPED_AND_RESULTS");
+  if (input.scope !== "overlap" && input.scope !== "remaining_day") return reject("SUSPENSION_SCOPE_INVALID");
+  const snapshot = cloneDay(original) as TournamentDayReformSnapshot;
+  const settings = snapshot.workspace.core.settings as any;
+  const tournament = snapshot.workspace.core.tournament as any;
+  const meta = ensureDayLocalMeta(snapshot);
+  if (Number(settings.schedulePlanRevision ?? 0) !== Number(settings.scheduleGeneratedPlanRevision ?? 0)) {
+    return reject("SUSPENSION_PLAN_NOT_GENERATED");
+  }
+  if ((snapshot.team.categories as any[]).some(category => (category.encounters ?? []).length > 0)) {
+    return reject("SUSPENSION_TEAM_UNSUPPORTED");
+  }
+
+  const resumeDate = input.resumeDate || input.date;
+  const crossDay = resumeDate !== input.date;
+  if (crossDay && (resumeDate < input.date || input.scope !== "remaining_day")) {
+    return reject("SUSPENSION_CROSS_DAY_SCOPE");
+  }
+  const timezone = String(tournament.timezone ?? "");
+  const targetDay = settings.schedulePolicy?.days?.[resumeDate] ?? {};
+  const sourceDay = settings.schedulePolicy?.days?.[input.date] ?? {};
+  const courtCount = Math.max(1, Number(tournament.courtCount ?? 1));
+  const dayCourtCount = Math.min(courtCount, Math.max(1, Number(targetDay.courts ?? courtCount)));
+  const targetCourts = crossDay ? [...new Set(input.targetCourts ?? [])] : [];
+  let stopped: number, resumed: number, targetEnd: number, breakEnd: number;
+  try {
+    stopped = suspensionDateTime(input.date, input.stoppedAt, timezone);
+    resumed = suspensionDateTime(resumeDate, input.resumeAt, timezone);
+    const dayStart = suspensionDateTime(resumeDate, String(targetDay.start ?? settings.dailyStart ?? "09:00"), timezone);
+    const dayEnd = suspensionDateTime(resumeDate, String(targetDay.end ?? settings.dailyEnd ?? "20:00"), timezone);
+    targetEnd = crossDay ? suspensionDateTime(resumeDate, input.resumeEnd ?? "", timezone) : dayEnd;
+    breakEnd = crossDay ? suspensionDateTime(input.date, String(sourceDay.end ?? settings.dailyEnd ?? "20:00"), timezone) : resumed;
+    if (crossDay && (resumed < dayStart || targetEnd > dayEnd || targetEnd <= resumed || breakEnd <= stopped ||
+      !targetCourts.length || targetCourts.some(court=>!Number.isInteger(court)||court<1||court>dayCourtCount))) {
+      return reject("SUSPENSION_DESTINATION_WINDOW_INVALID");
+    }
+  } catch (cause) {
+    return reject(cause instanceof Error ? cause.message : "SUSPENSION_INVALID_TIME");
+  }
+  if (resumed <= stopped) return reject("SUSPENSION_INVALID_TIME");
+
+  const rows = (snapshot.workspace.schedule.schedule as any[]);
+  const units = globalUnits(snapshot, true);
+  if (crossDay && !settings.schedulePolicy?.days?.[resumeDate] && !units.some(unit=>unit.date===resumeDate)) {
+    return reject("SUSPENSION_DESTINATION_DAY_NOT_PLANNED");
+  }
+  const byUnit = new Map(units.map(unit => [unit.id, unit] as const));
+  const matches = new Map<string, any>((snapshot.workspace.standard.matches as any[]).map(match => [
+    `std:${String(match.categoryId)}:${String(match.encounterId)}`, match,
+  ] as const));
+  const rowByUnit = new Map<string, any>();
+  const seenRowIds = new Set<string>();
+  for (const row of rows) {
+    const rowId = String(row.id ?? "");
+    if (!rowId || seenRowIds.has(rowId)) return reject("SUSPENSION_UNRECOGNIZED_OR_DUPLICATE_ROW");
+    seenRowIds.add(rowId);
+    if (["cancelled", "skipped", "bye"].includes(String(row.status))) continue;
+    const id = String(row.scheduleUnitId ?? "");
+    if (!id || !byUnit.has(id) || rowByUnit.has(id)) return reject("SUSPENSION_UNRECOGNIZED_OR_DUPLICATE_ROW");
+    const start = suspensionMs(row.startAt), end = suspensionMs(row.endAt);
+    const court = Number(String(row.courtLabel ?? "").match(/\d+$/)?.[0] ?? 0);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start <= 0 || end <= start || !Number.isInteger(court) || court<1) {
+      return reject("SUSPENSION_INVALID_SCHEDULE_ROW");
+    }
+    // No stale/missing operating-day overrides from older imports.
+    if (suspensionDay(start) !== byUnit.get(id)!.date || suspensionDay(start) !== suspensionDay(end - 1)) {
+      return reject("SUSPENSION_OPERATING_DATE_MISMATCH");
+    }
+    rowByUnit.set(id, row);
+  }
+  if (!rowByUnit.size || units.some(unit => !rowByUnit.has(unit.id))) return reject("SUSPENSION_SCHEDULE_INCOMPLETE");
+
+  const locks: GlobalScheduleLock[] = [];
+  const affected = new Set<string>();
+  const sameDayCompleted: GlobalScheduleUnit[] = [];
+  for (const unit of units) {
+    const row = rowByUnit.get(unit.id)!;
+    const match = matches.get(unit.id);
+    const start = suspensionMs(row.startAt), end = suspensionMs(row.endAt);
+    const day = suspensionDay(start);
+    const resultRecorded = match?.status === "finished";
+    if (!resultRecorded && (match?.resultStatus || match?.winnerEntryId || match?.sets?.length || match?.scoreA != null || match?.scoreB != null)) {
+      return reject("SUSPENSION_UNRESOLVED_RESULT");
+    }
+    if (match?.status === "in_progress") return reject("SUSPENSION_IN_PROGRESS");
+    if (String(row.status) === "completed" && !resultRecorded) return reject("SUSPENSION_UNRESOLVED_RESULT");
+    if (resultRecorded) {
+      // No inferred actual end time: the operator's certified stop time is
+      // a conservative upper bound. Past published rows remain untouched.
+      if (day > input.date || (day === input.date && end > stopped)) return reject("SUSPENSION_COMPLETED_AFTER_STOP");
+      if (day === input.date) sameDayCompleted.push(unit);
+    } else {
+      if (day < input.date || (day === input.date && start < stopped)) {
+        return reject("SUSPENSION_EARLIER_RESULT_MISSING");
+      }
+      if (day === input.date && start >= stopped &&
+        (input.scope === "remaining_day" || (start < resumed && end > stopped))) {
+        if (row.locked || meta.schedule.lockedUnitIds.includes(unit.id)) {
+          return reject(`SUSPENSION_AFFECTED_LOCKED: ${unit.categoryName ?? unit.categoryId}`);
+        }
+        affected.add(unit.id);
+        continue;
+      }
+    }
+    locks.push({ unitId: unit.id, court: Number(String(row.courtLabel).match(/\d+$/)?.[0]),
+      startAt: start, endAt: end });
+  }
+  result.affectedCount = affected.size;
+  result.frozenCount = rows.length - affected.size;
+  if (!affected.size) return reject("SUSPENSION_NO_AFFECTED_MATCHES");
+
+  // We know play ended no later than stoppedAt, not the actual finish time of
+  // each historical match. A shared worst-case hard-rest buffer also protects
+  // unknown finalists and source dependencies without inventing timestamps.
+  const longestMatch = Math.max(1, ...units.map(unit => unit.durationMinutes));
+  const hardMinutes = (unit: GlobalScheduleUnit) => Math.max(0,
+    unit.minimumRestMinutes ?? (unit.minimumRestSlots ?? settings.minimumRestSlots ?? 1) * longestMatch,
+    unit.dependencyRestMinutes ?? (unit.dependencyRestSlots ?? 0) * longestMatch,
+  );
+  const maximumHard = sameDayCompleted.length ? Math.max(0, ...units.map(hardMinutes)) : 0;
+  const safeResume = Math.max(resumed, stopped + maximumHard * 60_000);
+  result.earliestResume = safeResume / 1000;
+  if (suspensionDay(safeResume) !== resumeDate || safeResume >= targetEnd) return reject("SUSPENSION_RESTART_NEXT_DAY_REQUIRED");
+  if (locks.some(lock => {
+    const unit = byUnit.get(lock.unitId)!;
+    // Existing destination-date fixtures before the restart window stay
+    // unchanged. Only a conservative actual-end hard-rest bound must hold.
+    const historicalSafe = stopped + maximumHard * 60_000;
+    return (unit.date === input.date && lock.startAt >= stopped && lock.startAt < safeResume) ||
+      (crossDay && unit.date === resumeDate && lock.startAt < historicalSafe);
+  })) return reject("SUSPENSION_UNAFFECTED_LOCK_INSIDE_REST_WINDOW");
+
+  const windows = new Map<string, DaySuspensionWindow>();
+  if (crossDay) {
+    for (const id of affected) {
+      const unit = byUnit.get(id)!;
+      let allowedCourts = targetCourts.filter(court=>!unit.allowedCourts?.length || unit.allowedCourts.includes(court));
+      if (unit.stage === "final" && Number(targetDay.finalCourt ?? 0)>0) {
+        allowedCourts = allowedCourts.filter(court=>court===Number(targetDay.finalCourt));
+      }
+      if (!allowedCourts.length) return reject("SUSPENSION_DESTINATION_COURT_CONFLICT");
+      windows.set(id,{date:resumeDate,notBefore:suspensionClock(safeResume),notAfter:input.resumeEnd!,allowedCourts});
+    }
+  }
+  const plannedUnits = units.map(unit => {
+    if (!affected.has(unit.id)) return unit;
+    const window = windows.get(unit.id);
+    return window ? { ...unit, date: window.date, notBefore: window.notBefore, notAfter: window.notAfter, allowedCourts: window.allowedCourts }
+      : { ...unit, notBefore: laterScheduleClock(unit.notBefore ?? "", suspensionClock(safeResume)) };
+  });
+  const newBreak: GlobalScheduleBreak = { startAt: stopped, endAt: breakEnd, label: "Suspensión" };
+  const generated = generateGlobalTournamentSchedule({
+    settings: {
+      dailyStart: String(settings.dailyStart ?? "09:00"),
+      dailyEnd: String(settings.dailyEnd ?? "20:00"),
+      courtCount: Math.max(1, Number(tournament.courtCount ?? 1)),
+      defaultMatchMinutes: Math.max(5, Number(settings.defaultMatchMinutes ?? 30)),
+      minimumRestSlots: Math.max(0, Number(settings.minimumRestSlots ?? 1)),
+      preferredRestSlots: Math.max(0, Number(settings.preferredRestSlots ?? settings.minimumRestSlots ?? 1)),
+      stepMinutes: 1,
+    },
+    units: plannedUnits, locks, closedCourts: meta.schedule.closedCourts,
+    breaks: [...meta.schedule.breaks, newBreak],
+  });
+  if (!generated.complete || generated.conflicts.length || generated.assignments.length !== units.length) {
+    return reject("SUSPENSION_PLAN_CONFLICT: " + generated.conflicts.map(conflict => conflict.message).join(" | "));
+  }
+  const assignmentById = new Map(generated.assignments.map(a => [a.unitId, a] as const));
+  // The general generator checks dependencies of locked units, but its final
+  // validation does not check their policy phase/sequence ordering. We do.
+  for (const unit of plannedUnits) {
+    const assignment = assignmentById.get(unit.id)!;
+    const preceding = plannedUnits.filter(other=>other.id!==unit.id && other.date===unit.date &&
+      ((Number(unit.policyPhase ?? 0)>1 && Number(other.policyPhase ?? 0)>0 && Number(other.policyPhase ?? 0)<Number(unit.policyPhase)) ||
+      (unit.policySequenceKey && other.policySequenceKey===unit.policySequenceKey &&
+        Number(other.policySequenceIndex ?? 0)>0 && Number(other.policySequenceIndex ?? 0)<Number(unit.policySequenceIndex ?? 0))));
+    if (preceding.some(other=>assignmentById.get(other.id)!.endAt > assignment.startAt)) {
+      return reject("SUSPENSION_POLICY_SEQUENCE_CONFLICT");
+    }
+  }
+  for (const lock of locks) {
+    const actual = assignmentById.get(lock.unitId);
+    if (!actual?.locked || actual.startAt !== lock.startAt || actual.endAt !== lock.endAt || actual.court !== lock.court) {
+      return reject("SUSPENSION_FROZEN_MOVED");
+    }
+  }
+  for (const id of affected) {
+    const a = assignmentById.get(id);
+    const row = rowByUnit.get(id)!;
+    if (!a || a.startAt < safeResume || suspensionDay(a.startAt) !== resumeDate || a.endAt > targetEnd) {
+      return reject("SUSPENSION_INVALID_RESTART");
+    }
+    const oldStartAt = suspensionMs(row.startAt) / 1000, oldEndAt = suspensionMs(row.endAt) / 1000;
+    if (oldStartAt !== a.startAt / 1000 || oldEndAt !== a.endAt / 1000 || String(row.courtLabel) !== `Cancha ${a.court}`) {
+      result.moves.push({
+        rowId: String(row.id), unitId: id, category: String(row.categoryName ?? ""),
+        name: row.sideA && row.sideB ? `${row.sideA} vs ${row.sideB}` : String(row.roundLabel ?? row.stage ?? ""),
+        oldCourt: String(row.courtLabel), court: `Cancha ${a.court}`,
+        oldStartAt, oldEndAt, startAt: a.startAt / 1000, endAt: a.endAt / 1000,
+        ...(windows.has(id) ? { window: windows.get(id)! } : {}),
+      });
+    }
+  }
+  result.moves.sort((a,b)=>a.startAt-b.startAt||a.court.localeCompare(b.court)||a.unitId.localeCompare(b.unitId));
+  if (!result.moves.length) return reject("SUSPENSION_NO_CHANGES");
+  result.canApply = true;
+  return result;
+}
+
+/** Apply only a still-current preview, recomputed from authoritative local data. */
+export function applyDaySuspension(
+  snapshot: TournamentDayReformSnapshot,
+  preview: DaySuspensionPreview,
+) {
+  if (JSON.stringify(snapshot) !== preview.source) throw new Error("SUSPENSION_PREVIEW_STALE");
+  const verified = previewDaySuspension(snapshot, preview.input);
+  if (!preview.canApply || !verified.canApply) throw new Error(verified.conflicts[0] ?? "SUSPENSION_PREVIEW_INVALID");
+  if (JSON.stringify(verified.moves) !== JSON.stringify(preview.moves)) throw new Error("SUSPENSION_PREVIEW_CHANGED");
+  const moved = new Map(verified.moves.map(move => [move.rowId, move] as const));
+  const rows = snapshot.workspace.schedule.schedule as any[];
+  for (const row of rows) {
+    const move = moved.get(String(row.id));
+    if (!move) continue;
+    row.startAt = move.startAt;
+    row.endAt = move.endAt;
+    row.courtLabel = move.court;
+    if (move.window) row.suspensionWindow = cloneDay(move.window);
+    syncScheduleRowTargets(snapshot, row);
+  }
+  // Keep the break as a real future constraint. No result, score, team,
+  // category date, identity, policy or explicit lock is regenerated.
+  const timezone = String((snapshot.workspace.core.tournament as any).timezone ?? "");
+  const stopped = suspensionDateTime(verified.input.date, verified.input.stoppedAt, timezone);
+  const crossDay = verified.input.resumeDate && verified.input.resumeDate !== verified.input.date;
+  const settings = snapshot.workspace.core.settings as any;
+  const end = crossDay ? String(settings.schedulePolicy?.days?.[verified.input.date]?.end ?? settings.dailyEnd ?? "20:00") : verified.input.resumeAt;
+  const resumed = suspensionDateTime(verified.input.date, end, timezone);
+  const meta = ensureDayLocalMeta(snapshot);
+  meta.schedule.breaks.push({ startAt: stopped, endAt: resumed, label: "Suspensión" });
+  meta.schedule.suspensionApplied = true;
+  meta.schedule.lastConflicts = [];
+  snapshot.workspace.schedule.schedule = rows.sort((a,b)=>Number(a.startAt)-Number(b.startAt)||String(a.courtLabel).localeCompare(String(b.courtLabel)));
+  markStructureDirty(snapshot);
+}
+
 export function setScheduleUnitLocked(snapshot: TournamentDayReformSnapshot, scheduleUnitId: string, locked: boolean) {
   const list = ensureDayLocalMeta(snapshot).schedule.lockedUnitIds;
   const set = new Set(list);
@@ -1948,6 +2296,7 @@ export function validateGlobalSchedule(snapshot: TournamentDayReformSnapshot) {
 }
 
 export function updateScheduleUnit(snapshot: TournamentDayReformSnapshot, scheduleUnitId: string, patch: { court?: number; startAt?: number; durationMinutes?: number }) {
+  if (ensureDayLocalMeta(snapshot).schedule.suspensionApplied) throw new Error("SUSPENSION_USE_PREVIEW_OR_BACKUP");
   const rows = (snapshot.workspace.schedule.schedule as any[]).filter((row) => row.scheduleUnitId === scheduleUnitId).sort((a, b) => Number(a.startAt) - Number(b.startAt));
   if (!rows.length) throw new Error("SCHEDULE_UNIT_NOT_FOUND");
   const backup = rows.map((row) => ({ row, startAt: row.startAt, endAt: row.endAt, courtLabel: row.courtLabel, locked: row.locked }));
@@ -3332,6 +3681,7 @@ export function createNationalCircuitQaFixture(
 
 
 export function clearDaySchedule(snapshot: TournamentDayReformSnapshot) {
+  if (ensureDayLocalMeta(snapshot).schedule.suspensionApplied) throw new Error("SUSPENSION_USE_PREVIEW_OR_BACKUP");
   snapshot.workspace.schedule.schedule = [];
   for (const match of snapshot.workspace.standard.matches as any[]) {
     match.scheduleStart = null;

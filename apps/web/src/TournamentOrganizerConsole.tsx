@@ -4,30 +4,16 @@ import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
 import { TournamentOrganizerDay } from "./TournamentOrganizerDay";
 import "./TournamentOrganizerConsole.css";
+import { groupOrganizerRoster,isRegistered,type OrganizerRegistration as Registration,type OrganizerOrder as Order,type PaymentState } from "./OrganizerRoster";
 
 export type OrganizerTournament = {
   id: string; name: string; slug: string; status: string; startAt: number;
   endAt: number | null; organizationName: string;
   canManageRegistrationsAndPayments: boolean; canOperateDay: boolean;
 };
-type Registration = {
-  id: string; userName: string; userEmail: string; entryName: string | null;
-  registrationNumber: number; categoryId: string; categoryName: string;
-  entryType: "individual" | "pair" | "team"; members?: Array<{ name: string }>;
-  status: string; finalAmountMinor: number; baseAmountMinor: number;
-  discountMinor: number; paidAmountMinor?: number; refundedAmountMinor?: number;
-  currency: string | null; covered?: boolean; isManual?: boolean;
-};
-type Attempt = { id: string; method: string; status: string; amountMinor: number; proofId: string | null; proofName: string | null };
-type Order = { id: string; payerName: string; payerEmail: string | null; currency: string;
-  totalAmountMinor: number; amountPaidMinor: number; amountRefundedMinor: number;
-  status: string; selectedMethod: string | null;
-  items: Array<{ id: string; label: string; amountMinor: number }>;
-  attempts: Attempt[];
-};
 type Summary = { expectedMinor: number; paidMinor: number; pendingMinor: number; reviewMinor: number; refundedMinor: number };
 type RegistrationResponse = { ok: true; registrations: Registration[]; publicUrl: string };
-type PaymentsResponse = { ok: true; orders: Order[]; summary: Summary };
+type PaymentsResponse = { ok: true; orders: Order[]; summary: Summary|null; summaryByCurrency: Record<string,Summary> };
 type ListResponse = { ok: true; tournaments: OrganizerTournament[] };
 const tr = (locale: Locale, es: string, en: string) => locale === "es" ? es : en;
 export const formatOrganizerMoney = (minor: number, currency: string | null) =>
@@ -35,7 +21,7 @@ export const formatOrganizerMoney = (minor: number, currency: string | null) =>
 export const canOfferOrganizerCourtesy = (registration: Pick<Registration, "entryType" | "status" | "finalAmountMinor" | "paidAmountMinor" | "refundedAmountMinor" | "covered" | "isManual">) =>
   registration.entryType !== "team" && !registration.covered && !registration.isManual &&
   !["cancelled", "rejected"].includes(registration.status) &&
-  registration.finalAmountMinor > 0 && registration.status !== "confirmed" &&
+  (registration.finalAmountMinor??0) > 0 && registration.status !== "confirmed" &&
   (registration.paidAmountMinor ?? 0) === 0 && (registration.refundedAmountMinor ?? 0) === 0;
 export const canMarkOrganizerPaid = (order: Pick<Order, "status" | "totalAmountMinor">) =>
   ["draft", "awaiting_payment", "pending_review"].includes(order.status) && order.totalAmountMinor > 0;
@@ -49,10 +35,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 const money = formatOrganizerMoney;
 const date = (value: number, locale: Locale) => new Intl.DateTimeFormat(locale === "es" ? "es-UY" : "en-US", { day: "numeric", month: "short", year: "numeric" }).format(new Date(value < 10000000000 ? value * 1000 : value));
-const registrationName = (registration: Registration) => registration.entryName ||
-  (registration.members?.length ? registration.members.map((member) => member.name).join(" / ") : registration.userName);
+const paymentLabels:Record<PaymentState,[string,string]>={paid:["Pagado","Paid"],pending:["Pendiente de pago","Payment due"],review:["Comprobante en revisión","Proof under review"],refunded:["Devuelto","Refunded"],"partial-refund":["Devuelto parcial","Partially refunded"],covered:["Cubierto por otra inscripción","Covered by another registration"],courtesy:["Cortesía","Courtesy"],free:["Sin cargo","Free"],unknown:["A verificar","To verify"]};
 
-export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
+export function TournamentOrganizerConsole(props:{locale:Locale;go:(path:string)=>void;tournamentId?:string}){
+  return <ScopedOrganizerConsole key={props.tournamentId??"list"} {...props}/>;
+}
+function ScopedOrganizerConsole({ locale, go, tournamentId }: {
   locale: Locale; go: (path: string) => void; tournamentId?: string;
 }) {
   const [tournaments, setTournaments] = useState<OrganizerTournament[] | null>(null);
@@ -65,6 +53,7 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
   const [warning, setWarning] = useState("");
   const [busy, setBusy] = useState("");
   const mutationInFlight=useRef(false);
+  const registrationRequest=useRef(0), paymentRequest=useRef(0);
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
   const [courtesyId, setCourtesyId] = useState("");
@@ -88,24 +77,24 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
   const selected = useMemo(() => tournaments?.find((item) => item.id === tournamentId) ?? null, [tournaments, tournamentId]);
   const loadRegistrations = useCallback(async () => {
     if (!tournamentId) return;
-    setError("");
+    const seq=++registrationRequest.current;
     try {
       const data = await request<RegistrationResponse>(`/api/organizer/tournaments/${encodeURIComponent(tournamentId)}/registrations`);
-      setRegistrations(data);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "ORGANIZER_REGISTRATIONS_FAILED"); }
+      if(seq===registrationRequest.current)setRegistrations(data);
+    } catch (cause) { if(seq===registrationRequest.current){setRegistrations(null);setError(cause instanceof Error ? cause.message : "ORGANIZER_REGISTRATIONS_FAILED");} }
   }, [tournamentId]);
   const loadPayments = useCallback(async () => {
     if (!tournamentId) return;
-    setError("");
+    const seq=++paymentRequest.current;
     try {
       const data = await request<PaymentsResponse>(`/api/organizer/tournaments/${encodeURIComponent(tournamentId)}/payments`);
-      setPayments(data);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "ORGANIZER_PAYMENTS_FAILED"); }
+      if(seq===paymentRequest.current)setPayments(data);
+    } catch (cause) { if(seq===paymentRequest.current){setPayments(null);setError(cause instanceof Error ? cause.message : "ORGANIZER_PAYMENTS_FAILED");} }
   }, [tournamentId]);
 
   useEffect(() => {
     if (!selected) return;
-    if (section === "registrations") void loadRegistrations();
+    if (section === "registrations") { void loadRegistrations(); void loadPayments(); }
     if (section === "payments") void loadPayments();
   }, [selected, section, loadRegistrations, loadPayments]);
 
@@ -119,21 +108,21 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
       setCourtesyId(""); setCourtesyReason(""); setManualOrderId(""); setManualNote(""); setReviewId(""); setReviewNote("");
       // Never run the expensive administrative sync; reload only the currently viewed resources.
       if (section === "payments") await loadPayments();
-      else if (section === "registrations") await loadRegistrations();
+      else if (section === "registrations") await Promise.all([loadRegistrations(),loadPayments()]);
       if (section === "payments") setRegistrations(null);
-      if (section === "registrations") setPayments(null);
+
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "ORGANIZER_OPERATION_FAILED");
     } finally { mutationInFlight.current=false;setBusy(""); }
   };
 
-  const activeRegistrations = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return (registrations?.registrations ?? []).filter((item) =>
-      (category === "all" || item.categoryId === category) &&
-      (!term || [registrationName(item), item.userName, item.userEmail, item.categoryName, ...((item.members ?? []).map((m) => m.name))].join(" ").toLowerCase().includes(term)),
-    );
-  }, [registrations, category, search]);
+  const roster=useMemo(()=>groupOrganizerRoster(registrations?.registrations??[],payments?.orders??[]),[registrations,payments]);
+  const registeredCount=roster.filter(person=>person.categories.some(isRegistered)).length;
+  const activeRegistrations=useMemo(()=>{
+    const term=search.trim().toLowerCase();
+    return roster.map(person=>({...person,categories:person.categories.filter(({registration:r})=>category==="all"||r.categoryId===category)}))
+      .filter(person=>person.categories.length&&(!term||[person.name,person.email,...person.categories.map(c=>c.registration.categoryName)].join(" ").toLowerCase().includes(term)));
+  },[roster,category,search]);
   const categories = useMemo(() => {
     const rows = new Map<string, string>();
     (registrations?.registrations ?? []).forEach((r) => rows.set(r.categoryId, r.categoryName));
@@ -165,26 +154,31 @@ export function TournamentOrganizerConsole({ locale, go, tournamentId }: {
     </div>
     <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} warning={warning} onDismiss={()=>{setError("");setNotice("");setWarning("");}}/>
     {section === "registrations" && <section className="organizer-stack">
-      <div className="organizer-section-head"><div><h2>{tr(locale, "Inscripciones del torneo", "Tournament registrations")}</h2><p className="muted">{tr(locale, "Consulta por categoría; las cortesías quedan registradas con su motivo.", "Filter by category; courtesies are audited with a reason.")}</p></div><button className="ghost" disabled={!!busy} onClick={() => void loadRegistrations()}>{tr(locale, "Actualizar", "Refresh")}</button></div>
+      <div className="organizer-section-head"><div><h2>{tr(locale, "Inscripciones del torneo", "Tournament registrations")}</h2><p className="muted">{tr(locale, "Una persona por ficha. Inscripción, estado deportivo y pago se muestran por separado.", "One card per person. Registration, sporting status and payment are separate.")}</p></div><button className="ghost" disabled={!!busy} onClick={() => void Promise.all([loadRegistrations(),loadPayments()])}>{tr(locale, "Actualizar", "Refresh")}</button></div>
       <div className="organizer-filter-row"><label>{tr(locale, "Buscar", "Search")}<input type="search" placeholder={tr(locale, "Nombre o email…", "Name or email…")} value={search} onChange={(e) => setSearch(e.target.value)}/></label><label>{tr(locale, "Categoría", "Category")}<select value={category} onChange={(e) => setCategory(e.target.value)}><option value="all">{tr(locale, "Todas", "All")}</option>{categories.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select></label></div>
       {!registrations && !error && <article className="panel">{tr(locale, "Cargando inscripciones…", "Loading registrations…")}</article>}
       {registrations && activeRegistrations.length === 0 && <article className="panel"><p>{tr(locale, "No hay inscripciones para este filtro.", "No registrations match this filter.")}</p></article>}
-      <div className="organizer-card-stack">{activeRegistrations.map((registration) => <article className="panel organizer-person-card" key={registration.id}>
-        <div className="payment-order-head"><div><span className="eyebrow">{registration.isManual ? tr(locale,"Manual","Manual") : `#${registration.registrationNumber}`} · {registration.categoryName}</span><strong>{registrationName(registration)}</strong><span>{registration.userName} · {registration.userEmail}</span></div><div><span className={`payment-status status-${registration.status}`}>{registration.status.replaceAll("_", " ")}</span><strong>{money(registration.finalAmountMinor, registration.currency)}</strong></div></div>
-        {registration.members && registration.members.length > 0 && <p className="muted">{registration.members.map((member) => member.name).join(" / ")}</p>}
-        <div className="organizer-card-actions">{canOfferOrganizerCourtesy(registration) && <button className="ghost small" disabled={!!busy} onClick={() => { setCourtesyId(registration.id); setCourtesyReason(""); }}>{tr(locale, "Exonerar por cortesía", "Grant courtesy")}</button>}</div>
+      {registrations&&<div className="payment-kpis organizer-kpis"><div><span>{tr(locale,"Personas inscritas (sin espera/borradores)","Registered people (excluding waitlist/draft)")}</span><strong>{registeredCount}</strong></div><div><span>{tr(locale,"Fichas visibles","Visible people")}</span><strong>{activeRegistrations.length}</strong></div></div>}
+      <div className="organizer-card-stack">{activeRegistrations.map(person=><article className="panel organizer-person-card" key={person.key}>
+        <div><strong>{person.name}</strong>{person.email&&<div className="muted">{person.email}</div>}</div>
+        {person.categories.map(({registration,payment,orders})=><div key={registration.categoryId} className="organizer-category">
+        <div className="payment-order-head"><div><strong>{registration.categoryName}</strong><span>{registration.entryName??"—"}</span><span>{tr(locale,"Inscripción","Registration")}: {registration.status.replaceAll("_"," ")}</span><span>{tr(locale,"Estado deportivo","Sporting status")}: {registration.entryStatus?.replaceAll("_"," ")??tr(locale,"Sin cuadro","Not assigned")}</span></div>
+        <div><span className="payment-status">{payments?paymentLabels[payment][locale==="es"?0:1]:tr(locale,"Cargando pago…","Loading payment…")}</span>{registration.finalAmountMinor!==undefined&&<strong>{money(registration.finalAmountMinor,registration.currency)}</strong>}</div></div>
+        {orders.flatMap(order=>order.attempts.filter(a=>a.proofId).map(a=><a className="ghost small" key={`${order.id}:${a.proofId}`} href={`/api/payment-proofs/${encodeURIComponent(a.proofId!)}`} target="_blank" rel="noreferrer">{tr(locale,"Comprobante","Proof")}: {a.proofName??a.method} · {a.status}</a>))}
+        <div className="organizer-card-actions">{canOfferOrganizerCourtesy(registration) && payments && !orders.some(o=>["pending_review","paid","partially_refunded","refunded"].includes(o.status)||o.attempts.some(a=>a.method==="mercado_pago"&&["created","pending"].includes(a.status))) && <button className="ghost small" disabled={!!busy} onClick={() => { setCourtesyId(registration.id); setCourtesyReason(""); }}>{tr(locale, "Exonerar por cortesía", "Grant courtesy")}</button>}</div>
         {courtesyId === registration.id && <form className="organizer-inline-form" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void mutate(registration.id, `/api/organizer/registrations/${encodeURIComponent(registration.id)}/courtesy`, { kind: "courtesy", note: courtesyReason.trim() }); }}><label>{tr(locale, "Motivo de la cortesía", "Courtesy reason")}<textarea required minLength={3} value={courtesyReason} onChange={(event) => setCourtesyReason(event.target.value)} placeholder={tr(locale, "Ej.: invitación de la organización", "E.g. organizer invitation")}/></label><div className="organizer-card-actions"><button type="submit" className="light small" disabled={!!busy || courtesyReason.trim().length < 3}>{tr(locale, "Confirmar cortesía", "Confirm courtesy")}</button><button type="button" className="ghost small" onClick={() => setCourtesyId("")}>{tr(locale, "Cancelar", "Cancel")}</button></div></form>}
+        </div>)}
       </article>)}</div>
     </section>}
     {section === "payments" && <section className="organizer-stack">
       <div className="organizer-section-head"><div><h2>{tr(locale, "Pagos y comprobantes", "Payments & proofs")}</h2><p className="muted">{tr(locale, "Confirmá cobros recibidos y revisá comprobantes sin modificar la configuración del torneo.", "Confirm received payments and review proofs without changing tournament settings.")}</p></div><button className="ghost" disabled={!!busy} onClick={() => void loadPayments()}>{tr(locale, "Actualizar", "Refresh")}</button></div>
-      {payments && <div className="payment-kpis organizer-kpis"><div><span>{tr(locale, "Esperado", "Expected")}</span><strong>{money(payments.summary.expectedMinor, payments.orders[0]?.currency || "UYU")}</strong></div><div><span>{tr(locale, "Cobrado", "Paid")}</span><strong>{money(payments.summary.paidMinor, payments.orders[0]?.currency || "UYU")}</strong></div><div><span>{tr(locale, "Pendiente", "Pending")}</span><strong>{money(payments.summary.pendingMinor, payments.orders[0]?.currency || "UYU")}</strong></div><div><span>{tr(locale, "En revisión", "Review")}</span><strong>{money(payments.summary.reviewMinor, payments.orders[0]?.currency || "UYU")}</strong></div></div>}
+      {payments && Object.entries(payments.summaryByCurrency).map(([currency,summary])=><div key={currency} className="payment-kpis organizer-kpis"><div><span>{tr(locale,"Esperado","Expected")}</span><strong>{money(summary.expectedMinor,currency)}</strong></div><div><span>{tr(locale,"Cobrado","Paid")}</span><strong>{money(summary.paidMinor,currency)}</strong></div><div><span>{tr(locale,"Pendiente","Pending")}</span><strong>{money(summary.pendingMinor,currency)}</strong></div><div><span>{tr(locale,"En revisión","Review")}</span><strong>{money(summary.reviewMinor,currency)}</strong></div></div>)}
       {!payments && !error && <article className="panel">{tr(locale, "Cargando pagos…", "Loading payments…")}</article>}
       {payments && payments.orders.length === 0 && <article className="panel"><p>{tr(locale, "No hay cobros para mostrar.", "No payment orders to show.")}</p></article>}
       {payments && submitted.length > 0 && <p className="muted">{submitted.length} {tr(locale, "órdenes con comprobantes enviados", "orders with submitted proofs")}</p>}
       <div className="organizer-card-stack">{payments?.orders.map((order) => <article className="panel organizer-person-card" key={order.id}>
         <div className="payment-order-head"><div><strong>{order.payerName}</strong><span>{order.payerEmail || "—"}</span><span>{order.items.map((item) => item.label).join(" · ")}</span></div><div><span className={`payment-status status-${order.status}`}>{order.status.replaceAll("_", " ")}</span><strong>{money(order.totalAmountMinor, order.currency)}</strong></div></div>
-        <div className="organizer-card-actions">{canMarkOrganizerPaid(order) && <button className="ghost small" disabled={!!busy} onClick={() => { setManualOrderId(order.id); setManualNote(""); }}>{tr(locale, "Registrar pago recibido", "Record received payment")}</button>}</div>
+        <div className="organizer-card-actions">{canMarkOrganizerPaid(order) && order.selectedMethod!=="mercado_pago" && !order.attempts.some(a=>a.method==="mercado_pago"&&["created","pending"].includes(a.status)) && <button className="ghost small" disabled={!!busy} onClick={() => { setManualOrderId(order.id); setManualNote(""); }}>{tr(locale, "Registrar pago recibido", "Record received payment")}</button>}</div>
         {order.attempts.filter((attempt) => attempt.status === "submitted").map((attempt) => <div className="organizer-proof" key={attempt.id}><span>{tr(locale, "Comprobante", "Proof")}: {attempt.proofName || attempt.method}</span><div className="organizer-card-actions">{attempt.proofId && <a className="ghost small" href={`/api/payment-proofs/${encodeURIComponent(attempt.proofId)}`} target="_blank" rel="noreferrer">{tr(locale, "Ver comprobante", "View proof")}</a>}<button className="light small" disabled={!!busy} onClick={() => { if (window.confirm(tr(locale, "¿Confirmar este cobro tras revisar el comprobante?", "Confirm this payment after reviewing its proof?"))) void mutate(attempt.id, `/api/organizer/payment-attempts/${encodeURIComponent(attempt.id)}/review`, { decision: "approve" }); }}>{tr(locale, "Aprobar", "Approve")}</button><button className="ghost small" disabled={!!busy} onClick={() => { setReviewId(attempt.id); setReviewNote(""); }}>{tr(locale, "Rechazar", "Reject")}</button></div>{reviewId === attempt.id && <form className="organizer-inline-form" onSubmit={(event) => { event.preventDefault(); void mutate(attempt.id, `/api/organizer/payment-attempts/${encodeURIComponent(attempt.id)}/review`, { decision: "reject", note: reviewNote.trim() }); }}><label>{tr(locale, "Motivo del rechazo", "Reason for rejection")}<textarea required value={reviewNote} onChange={(event) => setReviewNote(event.target.value)}/></label><div className="organizer-card-actions"><button className="light small" disabled={!!busy || !reviewNote.trim()}>{tr(locale, "Confirmar rechazo", "Confirm rejection")}</button><button className="ghost small" type="button" onClick={() => setReviewId("")}>{tr(locale, "Cancelar", "Cancel")}</button></div></form>}</div>)}
         {manualOrderId === order.id && <form className="organizer-inline-form" onSubmit={(event) => { event.preventDefault(); void mutate(order.id, `/api/organizer/payment-orders/${encodeURIComponent(order.id)}/mark-paid`, { method: manualMethod, note: manualNote.trim() }); }}><label>{tr(locale, "Medio recibido", "Received method")}<select value={manualMethod} onChange={(event) => setManualMethod(event.target.value as "cash" | "bank_transfer")}><option value="bank_transfer">{tr(locale, "Transferencia", "Bank transfer")}</option><option value="cash">{tr(locale, "Efectivo", "Cash")}</option></select></label><label>{tr(locale, "Observación (opcional)", "Note (optional)")}<input value={manualNote} onChange={(event) => setManualNote(event.target.value)} /></label><div className="organizer-card-actions"><button className="light small" disabled={!!busy}>{tr(locale, "Confirmar cobro", "Confirm payment")}</button><button type="button" className="ghost small" onClick={() => setManualOrderId("")}>{tr(locale, "Cancelar", "Cancel")}</button></div></form>}
       </article>)}</div>

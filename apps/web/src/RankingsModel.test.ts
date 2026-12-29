@@ -47,3 +47,22 @@ describe("manual rankings model", () => {
     expect(rankingCatalogsEqual(value, { series: [] })).toBe(false);
   });
 });
+
+describe("optional ranking presentation", () => {
+  it("keeps legacy catalog shape exactly unchanged and preserves multiline text", () => {
+    const old = fixture();
+    expect(validateRankingCatalog(old)).toEqual(old);
+    const coverId = "a".repeat(64);
+    const notes = "Reglamento:\r\n1. Primera fecha\r\n\r\n2. Segunda fecha <b>texto</b>";
+    const validated = validateRankingCatalog({ series: [{ ...old.series[0]!, coverId, notes }] })!;
+    expect(validated.series[0]).toMatchObject({ coverId, notes: notes.replaceAll("\r\n","\n") });
+    expect(publicRankingCatalog(validated).series[0]).toMatchObject({ coverId, notes: notes.replaceAll("\r\n","\n") });
+    expect(rankingCatalogsEqual(validated, { series: [old.series[0]!] })).toBe(false);
+  });
+  it("omits blank notes and rejects bad cover IDs, overlong or control-code notes", () => {
+    const item = fixture().series[0]!;
+    expect(validateRankingCatalog({ series: [{ ...item, notes: "  \n " }] })).toEqual({ series: [item] });
+    for (const coverId of ["https://external.invalid/x", "../object", "", "g".repeat(64)]) expect(validateRankingCatalog({ series: [{ ...item, coverId }] })).toBeNull();
+    for (const notes of ["a".repeat(6001), "line\u0000bad", {}, 42]) expect(validateRankingCatalog({ series: [{ ...item, notes }] })).toBeNull();
+  });
+});

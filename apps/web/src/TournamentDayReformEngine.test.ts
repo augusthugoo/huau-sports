@@ -24,10 +24,14 @@ import {
   createSeniorTeamQaFixture,
   setDayTeamCourts,
   ensureDayLocalMeta,
+  initializeReformSnapshot,
   isDayQaFixture,
   previewAdminMerge,
   publicReadModelHasPrivateKeys,
   regenerateGlobalSchedule,
+  previewDaySuspension,
+  applyDaySuspension,
+  setScheduleUnitLocked,
   rebuildDayStandardFinalPhase,
   removeParticipantFromCategory,
   setParticipantNoShow,
@@ -1311,6 +1315,44 @@ describe("definitive Tournament Day QA regressions", () => {
 });
 
 describe("manual-first operational scheduling", () => {
+  it("uses 20 minutes of soft rest when minute policy is omitted, and preserves explicit zero", () => {
+    const local = snapshot();
+    ensureDayLocalMeta(local);
+    local.workspace.core.tournament.courtCount = 1;
+    local.workspace.core.settings.dailyStart = "09:00";
+    local.workspace.core.settings.dailyEnd = "12:00";
+    local.workspace.core.settings.minimumRestSlots = 0;
+    local.workspace.core.categories = ["a", "b", "c"].map(id => ({
+      id, name: id, entryType: "individual", scheduledDate: "2026-11-15",
+    }));
+    const people = [["p1", "p2"], ["p1", "p3"], ["p4", "p5"]];
+    local.workspace.standard.entries = people.flatMap((pair, i) =>
+      pair.map((person, side) => ({ id: `e${i}${side}`, categoryId: ["a","b","c"][i],
+        displayName: person, sourceKey: person, localProfileIds: [person] })),
+    );
+    local.workspace.standard.matches = ["a","b","c"].map((id,i) => ({
+      categoryId: id, categoryName: id, encounterId: id, matchId: id,
+      stage: "group", status: "ready", entryAId: `e${i}0`, entryBId: `e${i}1`,
+    }));
+    const rule = (groupOrder: number, groupNotBefore: string) => ({
+      groupOrder, groupDate: "2026-11-15", groupNotBefore, groupMatchMinutes: 20,
+      groupReservationMode: "flexible",
+    });
+    local.workspace.core.settings.schedulePolicy = { mode: "manual_flow", categories: {
+      a: rule(1, "09:00"), b: rule(2, "09:00"), c: rule(3, "09:20"),
+    }};
+    const implicit = regenerateGlobalSchedule(local);
+    expect(implicit.complete).toBe(true);
+    expect(implicit.assignments.map(r => r.categoryId)).toEqual(["a", "c", "b"]);
+    const rules = (local.workspace.core.settings.schedulePolicy as any).categories;
+    rules.a.groupPreferredRestMinutes = 0;
+    rules.b.groupPreferredRestMinutes = 0;
+    rules.c.groupPreferredRestMinutes = 0;
+    const explicit = regenerateGlobalSchedule(local);
+    expect(explicit.complete).toBe(true);
+    expect(explicit.assignments.map(r => r.categoryId)).toEqual(["a", "b", "c"]);
+  });
+
   it("starts two explicitly anchored categories together without a hard category barrier", () => {
     const local = snapshot();
     ensureDayLocalMeta(local);
@@ -1720,5 +1762,245 @@ describe("Senior +40 actual mixed doubles waves",()=>{
     const beforeRejected=JSON.parse(JSON.stringify(qa));
     expect(()=>play("md","B")).toThrow("TEAM_RESULT_HAS_DOWNSTREAM_RUBBER");
     expect(qa).toEqual(beforeRejected);
+  });
+});
+
+
+describe("safe same-day suspension", () => {
+  const date = "2026-11-15";
+  function makeFixture(options: { minimum?: number; end?: string; finalTomorrow?: boolean } = {}) {
+    const local = snapshot();
+    ensureDayLocalMeta(local);
+    local.workspace.core.tournament.courtCount = 1;
+    const settings = local.workspace.core.settings;
+    settings.dailyStart = "09:00";
+    settings.dailyEnd = options.end ?? "18:00";
+    settings.minimumRestSlots = 0;
+    local.workspace.core.categories = [
+      { id: "c1", name: "Singles", entryType: "individual", scheduledDate: date },
+      { id: "next", name: "Tomorrow", entryType: "individual", scheduledDate: "2026-11-16" },
+    ];
+    const people = ["p1","p2","p3","p4","p5","p6"];
+    local.workspace.participants.players = people.map(id => ({
+      id, organizationPersonId: id, displayName: id, playerStatus: "confirmed",
+    }));
+    local.workspace.standard.entries = people.map((id,i) => ({
+      id: `e${i}`, categoryId: i < 4 ? "c1" : "next",
+      displayName: id, sourceKey: id, localProfileIds: [id], status: "ready",
+    }));
+    const makeCompetition = (categoryId: string, from: number, to: number) =>
+      buildCompetitionFromGroups({
+        id: `comp:${categoryId}`, categoryId, groups: [{ id: `g:${categoryId}`, name: "A",
+        entries: people.slice(from,to).map((name,i)=>({ id: `e${from+i}`, name, participantIds: [name], rating: 0 })) }],
+        format: { playoffMode: options.finalTomorrow && categoryId === "c1" ? "top2_final" : "league_only" },
+      });
+    local.workspace.standard.competitions = [makeCompetition("c1",0,4),makeCompetition("next",4,6)];
+    for (const item of local.workspace.standard.competitions as Competition[]) syncStandardCompetition(local,item);
+    settings.schedulePolicy = { mode: "manual_flow", categories: {
+      c1: { groupOrder: 1, groupDate: date, groupNotBefore: "09:00", groupMatchMinutes: 20,
+        groupMinimumRestMinutes: options.minimum ?? 0, groupPreferredRestMinutes: options.minimum ?? 0, groupReservationMode: "flexible",
+        ...(options.finalTomorrow ? { finalDate:"2026-11-16",finalNotBefore:"09:20",finalMatchMinutes:20,finalMinimumRestMinutes:0,finalPreferredRestMinutes:0,finalReservationMode:"flexible" } : {}) },
+      next: { groupOrder: 2, groupDate: "2026-11-16", groupNotBefore: "09:00", groupMatchMinutes: 20,
+        groupMinimumRestMinutes: 0, groupPreferredRestMinutes: 0, groupReservationMode: "flexible" },
+    }};
+    expect(regenerateGlobalSchedule(local).complete).toBe(true);
+    const first = (local.workspace.schedule.schedule as any[]).find(row => row.categoryId === "c1")!;
+    setLocalStandardResult(local,"c1",first.encounterId,{scoreA:11,scoreB:5});
+    return {local, firstId: String(first.id), firstEncounter: String(first.encounterId)};
+  }
+  const input = {date, stoppedAt:"09:20", resumeAt:"10:00", scope:"remaining_day" as const, confirmedStopped:true};
+
+  it("preserves scored matches, actual structure, next day schedule and all IDs; only changes selected pending fields", () => {
+    const {local,firstId,firstEncounter}=makeFixture();
+    initializeReformSnapshot(local);
+    const before = structuredClone(local);
+    const preview = previewDaySuspension(local,input);
+    expect(preview.canApply, preview.conflicts.join("|")).toBe(true);
+    expect(preview.affectedCount).toBe(5);
+    expect(preview.frozenCount).toBe(2);
+    expect(local).toEqual(before);
+    // The real admin mutate pathway reconciles a clone before and after apply.
+    initializeReformSnapshot(local);
+    applyDaySuspension(local,preview);
+    initializeReformSnapshot(local);
+    const originalRows = before.workspace.schedule.schedule as any[];
+    const rows = local.workspace.schedule.schedule as any[];
+    expect(rows).toHaveLength(originalRows.length);
+    expect(rows.map(r=>r.id).sort()).toEqual(originalRows.map(r=>r.id).sort());
+    expect(rows.find(r=>r.id===firstId)).toEqual(originalRows.find(r=>r.id===firstId));
+    expect(rows.find(r=>r.categoryId==="next")).toEqual(originalRows.find(r=>r.categoryId==="next"));
+    expect((local.workspace.standard.matches as any[]).find(r=>r.encounterId===firstEncounter)).toEqual(
+      (before.workspace.standard.matches as any[]).find(r=>r.encounterId===firstEncounter));
+    expect(local.workspace.standard.competitions).toEqual(before.workspace.standard.competitions);
+    expect(local.workspace.standard.standings).toEqual(before.workspace.standard.standings);
+    expect(rows.filter(r=>r.categoryId==="c1"&&r.id!==firstId).every(r=>r.startAt>=preview.earliestResume)).toBe(true);
+    expect(ensureDayLocalMeta(local).schedule.breaks).toHaveLength(1);
+    expect(()=>applyDaySuspension(local,preview)).toThrow("SUSPENSION_PREVIEW_STALE");
+  });
+
+  it("does not apply conflicting overlap-only previews, and rejects stale, missing-result or unconfirmed previews", () => {
+    const {local,firstEncounter}=makeFixture();
+    const before = structuredClone(local);
+    const overlap = previewDaySuspension(local,{...input,scope:"overlap"});
+    expect(overlap.canApply).toBe(false);
+    expect(local).toEqual(before);
+    expect(()=>applyDaySuspension(local,overlap)).toThrow("SUSPENSION_");
+    const safe = previewDaySuspension(local,input);
+    expect(safe.canApply,safe.conflicts.join("|")).toBe(true);
+    (local.workspace.standard.matches as any[]).find(r=>r.encounterId===firstEncounter)!.scoreB = 6;
+    expect(()=>applyDaySuspension(local,safe)).toThrow("SUSPENSION_PREVIEW_STALE");
+    expect(previewDaySuspension(before,{...input,confirmedStopped:false}).canApply).toBe(false);
+    expect(previewDaySuspension(before,{...input,stoppedAt:"09:45"}).conflicts).toContain("SUSPENSION_EARLIER_RESULT_MISSING");
+  });
+
+  it("uses the confirmed stop as conservative actual-end bound for hard rest", () => {
+    const {local}=makeFixture({minimum:30});
+    const second=(local.workspace.schedule.schedule as any[]).filter(r=>r.categoryId==="c1")[1]!;
+    setLocalStandardResult(local,"c1",second.encounterId,{scoreA:11,scoreB:7});
+    const preview=previewDaySuspension(local,{...input,stoppedAt:"09:45",resumeAt:"09:50"});
+    expect(preview.canApply,preview.conflicts.join("|")).toBe(true);
+    expect(preview.earliestResume).toBe(new Date(`${date}T10:15:00`).getTime()/1000);
+    expect(preview.moves.every(m=>m.startAt>=preview.earliestResume)).toBe(true);
+  });
+
+  it("carries Friday pending matches into a planned Saturday window around unchanged Saturday fixtures", () => {
+    const {local,firstId}=makeFixture();
+    initializeReformSnapshot(local);
+    const before=structuredClone(local);
+    const carry = {...input,resumeDate:"2026-11-16",resumeAt:"09:00",resumeEnd:"15:00",targetCourts:[1]};
+    const preview=previewDaySuspension(local,carry);
+    expect(preview.canApply,preview.conflicts.join("|")).toBe(true);
+    expect(preview.moves).toHaveLength(5);
+    const saturday=(before.workspace.schedule.schedule as any[]).find(r=>r.categoryId==="next")!;
+    expect(preview.moves.every(m=>m.startAt>=saturday.endAt&&m.window?.date==="2026-11-16")).toBe(true);
+    expect(local).toEqual(before);
+    applyDaySuspension(local,preview);
+    initializeReformSnapshot(local);
+    const rows=local.workspace.schedule.schedule as any[];
+    expect(rows.find(r=>r.categoryId==="next")).toEqual(saturday);
+    expect(rows.find(r=>r.id===firstId)).toEqual((before.workspace.schedule.schedule as any[]).find(r=>r.id===firstId));
+    expect(local.workspace.standard.competitions).toEqual(before.workspace.standard.competitions);
+    expect(local.workspace.standard.standings).toEqual(before.workspace.standard.standings);
+    const published=buildPublicStructure(local);
+    for (const move of preview.moves) {
+      expect(published.schedule.find(r=>r.id===move.rowId)?.startAt).toBe(move.startAt);
+      expect(rows.find(r=>r.id===move.rowId)?.suspensionWindow?.date).toBe("2026-11-16");
+    }
+    expect(()=>regenerateGlobalSchedule(local)).toThrow("SUSPENSION_USE_PREVIEW_OR_BACKUP");
+    const savedMoved=preview.moves[0]!;
+    const movedRow=rows.find(r=>r.id===savedMoved.rowId)!;
+    setLocalStandardResult(local,"c1",String(movedRow.encounterId),{scoreA:11,scoreB:8});
+    const scored=(local.workspace.schedule.schedule as any[]).find(r=>r.id===savedMoved.rowId)!;
+    expect(scored.status).toBe("completed");
+    expect(scored.suspensionWindow?.date).toBe("2026-11-16");
+    expect(scored.startAt).toBe(savedMoved.startAt);
+    // A new preview after carrying over must recognize persisted operating windows.
+    const next=previewDaySuspension(local,{date:"2026-11-16",stoppedAt:"09:00",resumeAt:"09:20",scope:"remaining_day",confirmedStopped:true});
+    expect(next.conflicts).not.toContain("SUSPENSION_OPERATING_DATE_MISMATCH");
+  });
+
+  it("rejects a move that would overrun a previously reserved Saturday final", ()=>{
+    const {local}=makeFixture({finalTomorrow:true});
+    const before=structuredClone(local);
+    const preview=previewDaySuspension(local,{...input,resumeDate:"2026-11-16",resumeAt:"09:30",resumeEnd:"15:00",targetCourts:[1]});
+    expect(preview.canApply).toBe(false);
+    expect(local).toEqual(before);
+  });
+
+  it("fits the synthetic Friday carryover at Horneros volume with 8 scored and 193 unchanged future matches",()=>{
+    const local=snapshot();
+    local.workspace.core.tournament.courtCount=4;
+    local.workspace.core.settings.dailyStart="08:00";
+    local.workspace.core.settings.dailyEnd="23:30";
+    local.workspace.core.settings.minimumRestSlots=0;
+    const dates=["2026-12-18","2026-12-19","2026-12-20"];
+    const specs=[{id:"singles",count:46,date:dates[0],start:"18:30",duration:15,pair:false},
+      {id:"saturday",count:136,date:dates[1],start:"09:30",duration:20,pair:true},
+      {id:"sunday",count:57,date:dates[2],start:"10:00",duration:20,pair:true}];
+    local.workspace.core.categories=specs.map(spec=>({id:spec.id,name:spec.id,entryType:spec.pair?"pair":"individual",scheduledDate:spec.date}));
+    const ids=Array.from({length:94},(_,i)=>`p${i}`);
+    local.workspace.participants.players=ids.map(id=>({id,organizationPersonId:id,displayName:id,playerStatus:"confirmed"}));
+    local.workspace.standard.entries=[];
+    local.workspace.standard.matches=[];
+    local.workspace.standard.competitions=[];
+    local.workspace.schedule.schedule=[];
+    local.workspace.core.settings.schedulePolicy={mode:"manual_flow",categories:Object.fromEntries(specs.map((spec,i)=>[spec.id,{
+      groupDate:spec.date,groupOrder:i+1,groupNotBefore:spec.start,groupMatchMinutes:spec.duration,
+      groupMinimumRestMinutes:0,groupPreferredRestMinutes:20,groupReservationMode:"flexible",groupSequence:"none",
+    }]))};
+    for (const spec of specs) {
+      const magnitude=spec.pair?47:94;
+      for(let i=0;i<magnitude;i++) {
+        const people=spec.pair?ids.slice(i*2,i*2+2):[ids[i]!];
+        (local.workspace.standard.entries as any[]).push({
+          id:`${spec.id}-e${i}`,categoryId:spec.id,displayName:people.join("+"),status:"ready",localProfileIds:people,
+        });
+      }
+      const first=new Date(`${spec.date}T${spec.start}:00`).getTime()/1000;
+      for(let i=0;i<spec.count;i++) {
+        const [a,b]=[(i*2)%magnitude,(i*2+1)%magnitude];
+        const eA=`${spec.id}-e${a}`,eB=`${spec.id}-e${b}`,encounterId=`m${i}`;
+        const id=`std:${spec.id}:${encounterId}`,startAt=first+Math.floor(i/4)*spec.duration*60,endAt=startAt+spec.duration*60;
+        const courtLabel=`Cancha ${i%4+1}`,finished=spec.id==="singles"&&i<8;
+        const match={categoryId:spec.id,categoryName:spec.id,encounterId,matchId:id,entryAId:eA,entryBId:eB,sideA:eA,sideB:eB,
+          stage:"group",status:finished?"finished":"ready",resultStatus:finished?"local":null,scoreA:finished?15:null,scoreB:finished?9:null,
+          scheduleStart:startAt,scheduleEnd:endAt,courtLabel};
+        (local.workspace.standard.matches as any[]).push(match);
+        (local.workspace.schedule.schedule as any[]).push({...match,id:`row:${id}`,scheduleUnitId:id,startAt,endAt,
+          status:finished?"completed":"bound",categoryEntryType:spec.pair?"pair":"individual"});
+      }
+    }
+    ensureDayLocalMeta(local);
+    initializeReformSnapshot(local);
+    const before=structuredClone(local);
+    const preview=previewDaySuspension(local,{date:dates[0]!,stoppedAt:"19:00",resumeDate:dates[1]!,resumeAt:"08:00",resumeEnd:"23:30",targetCourts:[1,2,3,4],scope:"remaining_day",confirmedStopped:true});
+    expect(preview.canApply,preview.conflicts.join("|")).toBe(true);
+    expect(preview.moves).toHaveLength(38);
+    expect(preview.frozenCount).toBe(201);
+    applyDaySuspension(local,preview);
+    const rows=local.workspace.schedule.schedule as any[];
+    expect(rows).toHaveLength(239);
+    const moved=new Set(preview.moves.map(m=>m.rowId));
+    for (const row of before.workspace.schedule.schedule as any[]) {
+      if (!moved.has(row.id)) expect(rows.find(current=>current.id===row.id)).toEqual(row);
+    }
+    const byEntry=new Map((local.workspace.standard.entries as any[]).map(e=>[e.id,e.localProfileIds] as const));
+    for (let i=0;i<rows.length;i++) for(let j=i+1;j<rows.length;j++) {
+      const a=rows[i]!,b=rows[j]!;
+      if(a.startAt>=b.endAt||b.startAt>=a.endAt)continue;
+      expect(a.courtLabel).not.toBe(b.courtLabel);
+      const people=[...byEntry.get(a.entryAId),...byEntry.get(a.entryBId)];
+      expect([...byEntry.get(b.entryAId),...byEntry.get(b.entryBId)].some(p=>people.includes(p))).toBe(false);
+    }
+  });
+
+  it("rejects an impossible destination, unplanned date, or absent destination court without touching the snapshot",()=>{
+    const {local}=makeFixture();
+    const before=structuredClone(local);
+    const carry={...input,resumeDate:"2026-11-16",resumeAt:"09:00",resumeEnd:"09:40",targetCourts:[1]};
+    expect(previewDaySuspension(local,carry).canApply).toBe(false);
+    expect(previewDaySuspension(local,{...carry,resumeDate:"2026-11-17",resumeEnd:"15:00"}).conflicts).toContain("SUSPENSION_DESTINATION_DAY_NOT_PLANNED");
+    expect(previewDaySuspension(local,{...carry,targetCourts:[]}).conflicts).toContain("SUSPENSION_DESTINATION_WINDOW_INVALID");
+    expect(previewDaySuspension(local,{...carry,scope:"overlap"}).conflicts).toContain("SUSPENSION_CROSS_DAY_SCOPE");
+    expect(local).toEqual(before);
+  });
+
+  it("blocks in-progress, explicitly locked, unsupported Team and insufficient capacity without changing state", () => {
+    const {local}=makeFixture();
+    const inProgress=structuredClone(local);
+    (inProgress.workspace.standard.matches as any[]).find(m=>m.status!=="finished")!.status="in_progress";
+    expect(previewDaySuspension(inProgress,input).conflicts).toContain("SUSPENSION_IN_PROGRESS");
+    const lock=structuredClone(local);
+    const affected=(lock.workspace.schedule.schedule as any[]).filter(r=>r.categoryId==="c1")[1]!;
+    setScheduleUnitLocked(lock,affected.scheduleUnitId,true);
+    expect(previewDaySuspension(lock,input).conflicts[0]).toContain("SUSPENSION_AFFECTED_LOCKED");
+    const team=structuredClone(local);
+    team.team.categories=[{id:"team",encounters:[{id:"e"}]}];
+    expect(previewDaySuspension(team,input).conflicts).toContain("SUSPENSION_TEAM_UNSUPPORTED");
+    const tight=makeFixture({end:"11:00"}).local;
+    const original=structuredClone(tight);
+    const blocked=previewDaySuspension(tight,input);
+    expect(blocked.canApply).toBe(false);
+    expect(tight).toEqual(original);
   });
 });

@@ -1163,37 +1163,39 @@ async function organizerPayments(tournamentId: string, request: Request, env: En
   if (!(await hasTournamentOrganizerAccess(env, user.id, tournamentId, "finance"))) {
     return json({ ok: false, code: "FORBIDDEN" }, { status: 403 });
   }
-  const orders = await detailedOrders(env, `WHERE po.tournament_id=? AND po.status<>'cancelled'`, [tournamentId]);
-  const summary = orders.reduce((acc, order) => {
-    if (!["refunded", "cancelled"].includes(order.status)) acc.expectedMinor += order.totalAmountMinor;
-    acc.paidMinor += Math.max(0, order.amountPaidMinor - order.amountRefundedMinor);
-    acc.refundedMinor += order.amountRefundedMinor;
-    if (order.status === "pending_review") acc.reviewMinor += order.totalAmountMinor;
-    if (["draft", "awaiting_payment"].includes(order.status)) acc.pendingMinor += order.totalAmountMinor;
-    return acc;
-  }, { expectedMinor: 0, paidMinor: 0, refundedMinor: 0, reviewMinor: 0, pendingMinor: 0 });
-  // The shared order loader includes MP settings and refund details for administrators.
-  // Do NOT return those fields to the organizer.
-  const visible = orders.map((order) => ({
-    id: order.id,
-    tournamentId: order.tournamentId,
-    payerName: order.payerName,
-    payerEmail: order.payerEmail,
-    currency: order.currency,
-    totalAmountMinor: order.totalAmountMinor,
-    amountPaidMinor: order.amountPaidMinor,
-    amountRefundedMinor: order.amountRefundedMinor,
-    status: order.status,
-    selectedMethod: order.selectedMethod,
-    paidAt: order.paidAt,
-    items: order.items.map((item) => ({ id: item.id, label: item.label, amountMinor: item.amountMinor })),
-    attempts: order.attempts.map((attempt) => ({
-      id: attempt.id, method: attempt.method, status: attempt.status,
-      amountMinor: attempt.amountMinor, proofId: attempt.proofId,
-      proofName: attempt.proofName, submittedAt: attempt.submittedAt,
-    })),
-  }));
-  return json({ ok: true, orders: visible, summary });
+  // Fixed indexed queries, no global reconciliation, no private settings/refund payload.
+  const [orderRows,itemRows,attemptRows] = await Promise.all([
+    env.HUAU_DB.prepare(`SELECT id,payer_kind AS payerKind,payer_user_id AS payerUserId,
+      payer_profile_id AS payerProfileId,payer_name AS payerName,payer_email AS payerEmail,
+      currency,total_amount_minor AS totalAmountMinor,amount_paid_minor AS amountPaidMinor,
+      amount_refunded_minor AS amountRefundedMinor,status,selected_method AS selectedMethod
+      FROM payment_orders WHERE tournament_id=? AND status<>'cancelled' ORDER BY updated_at DESC,id`)
+      .bind(tournamentId).all<PaymentOrderRow>(),
+    env.HUAU_DB.prepare(`SELECT poi.order_id AS orderId,poi.id,poi.label,poi.amount_minor AS amountMinor,
+      poi.registration_id AS registrationId,poi.player_profile_id AS playerProfileId,poi.category_id AS categoryId
+      FROM payment_orders po JOIN payment_order_items poi ON poi.order_id=po.id
+      WHERE po.tournament_id=? AND po.status<>'cancelled' ORDER BY poi.created_at,poi.id`)
+      .bind(tournamentId).all<{orderId:string;id:string;label:string;amountMinor:number;registrationId:string|null;playerProfileId:string|null;categoryId:string|null}>(),
+    env.HUAU_DB.prepare(`SELECT pa.order_id AS orderId,pa.id,pa.method,pa.status,
+      pa.amount_minor AS amountMinor,pp.id AS proofId,pp.original_name AS proofName,pa.submitted_at AS submittedAt
+      FROM payment_orders po JOIN payment_attempts pa ON pa.order_id=po.id
+      LEFT JOIN payment_proofs pp ON pp.attempt_id=pa.id
+      WHERE po.tournament_id=? AND po.status<>'cancelled' ORDER BY pa.created_at DESC,pp.uploaded_at DESC`)
+      .bind(tournamentId).all<{orderId:string;id:string;method:string;status:string;amountMinor:number;proofId:string|null;proofName:string|null;submittedAt:number|null}>(),
+  ]);
+  const itemsById=indexPaymentDetails(itemRows.results), attemptsById=indexPaymentDetails(attemptRows.results);
+  const orders=orderRows.results.map(order=>({...order,items:itemsById.get(order.id)??[],attempts:attemptsById.get(order.id)??[]}));
+  // Never add totals in unlike currencies.
+  const summaryByCurrency:Record<string,{expectedMinor:number;paidMinor:number;pendingMinor:number;reviewMinor:number;refundedMinor:number}>=Object.create(null);
+  for(const order of orders){
+    const acc=summaryByCurrency[order.currency]??=( {expectedMinor:0,paidMinor:0,pendingMinor:0,reviewMinor:0,refundedMinor:0} );
+    if(order.status!=="refunded") acc.expectedMinor+=order.totalAmountMinor;
+    acc.paidMinor+=Math.max(0,order.amountPaidMinor-order.amountRefundedMinor);
+    acc.refundedMinor+=order.amountRefundedMinor;
+    if(order.status==="pending_review") acc.reviewMinor+=order.totalAmountMinor;
+    if(["draft","awaiting_payment"].includes(order.status)) acc.pendingMinor+=order.totalAmountMinor;
+  }
+  return json({ok:true,orders,summaryByCurrency,summary:Object.values(summaryByCurrency).length===1?Object.values(summaryByCurrency)[0]:null});
 }
 
 async function adminPayments(tournamentId: string, request: Request, env: Env, access: AccessHelpers) {

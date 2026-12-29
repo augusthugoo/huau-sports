@@ -269,27 +269,23 @@ function restMsFor(
   settings: GlobalScheduleSettings,
   preferred: boolean,
 ) {
-  const hardMinutes = unit.minimumRestMinutes ?? settings.minimumRestMinutes;
-  const targetMinutes = unit.preferredRestMinutes ?? settings.preferredRestMinutes;
-  const explicitMinutes = preferred
-    ? targetMinutes ?? hardMinutes
-    : hardMinutes;
+  const slotMs = Math.max(restSlotMinutes(unit), restSlotMinutes(other)) * MINUTE;
+  const forUnit = (candidate: GlobalScheduleUnit) => {
+    const hardMinutes = candidate.minimumRestMinutes ?? settings.minimumRestMinutes;
+    const targetMinutes = candidate.preferredRestMinutes ?? settings.preferredRestMinutes;
+    const explicitMinutes = preferred ? targetMinutes ?? hardMinutes : hardMinutes;
+    const hardSlots = candidate.minimumRestSlots ?? settings.minimumRestSlots;
+    const slots = preferred
+      ? Math.max(candidate.preferredRestSlots ?? settings.preferredRestSlots ?? hardSlots, hardSlots)
+      : Math.max(0, hardSlots);
+    return explicitMinutes !== undefined
+      ? Math.max(0, Number(explicitMinutes)) * MINUTE
+      : slots * slotMs;
+  };
 
-  const slots = preferred
-    ? Math.max(
-        unit.preferredRestSlots ??
-          settings.preferredRestSlots ??
-          unit.minimumRestSlots ??
-          settings.minimumRestSlots,
-        unit.minimumRestSlots ?? settings.minimumRestSlots,
-      )
-    : Math.max(0, unit.minimumRestSlots ?? settings.minimumRestSlots);
-
-  return explicitMinutes !== undefined
-    ? Math.max(0, Number(explicitMinutes)) * MINUTE
-    : slots *
-        Math.max(restSlotMinutes(unit), restSlotMinutes(other)) *
-        MINUTE;
+  // A participant may be in several categories. Neither category's hard rest
+  // requirement can be dropped because the other match happened to be placed last.
+  return Math.max(forUnit(unit), forUnit(other));
 }
 
 function participantRestOk(

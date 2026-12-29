@@ -2993,6 +2993,67 @@ async function organizerFinanceAccess(tournamentId: string, request: Request, en
   return { user, tournament };
 }
 
+/** Minimal, read-only roster for an assigned organizer. Identity is never inferred from a name. */
+async function organizerRosterRegistrations(tournamentId: string, request: Request, env: Env, access: AccessHelpers) {
+  const allowed = await organizerFinanceAccess(tournamentId, request, env, access);
+  if ("response" in allowed) return allowed.response;
+  const [online, profiles, members] = await Promise.all([
+    env.HUAU_DB.prepare(`
+      SELECT tr.id,tr.user_id AS userId,pp.id AS manualProfileId,op.id AS personId,
+        u.name AS userName,u.email AS userEmail,tr.registration_number AS registrationNumber,
+        tc.id AS categoryId,tc.name AS categoryName,tc.entry_type AS entryType,
+        e.display_name AS entryName,e.status AS entryStatus,tr.status,tr.final_amount_minor AS finalAmountMinor,
+        tr.base_amount_minor AS baseAmountMinor,tr.discount_minor AS discountMinor,
+        tr.paid_amount_minor AS paidAmountMinor,tr.refunded_amount_minor AS refundedAmountMinor,
+        tr.currency,tr.covered_by_registration_id AS coveredByRegistrationId
+      FROM tournament_registrations tr
+      JOIN tournament_categories tc ON tc.id=tr.category_id AND tc.tournament_id=tr.tournament_id
+      JOIN "user" u ON u.id=tr.user_id
+      LEFT JOIN tournament_entries e ON e.id=tr.entry_id AND e.category_id=tc.id
+      LEFT JOIN organization_people op ON op.organization_id=? AND op.user_id=tr.user_id
+      LEFT JOIN tournament_player_profiles pp ON pp.tournament_id=tr.tournament_id AND pp.organization_person_id=op.id
+      WHERE tr.tournament_id=? AND tr.status NOT IN ('cancelled','rejected')
+      ORDER BY tc.sort_order,tr.created_at`
+    ).bind(allowed.tournament.organizerOrganizationId,tournamentId).all<{
+      id:string; coveredByRegistrationId:string|null;
+    }>(),
+    env.HUAU_DB.prepare(`
+      SELECT pp.id AS manualProfileId,op.id AS personId,op.user_id AS userId,
+        pp.display_name AS userName,CASE WHEN instr(pp.contact,'@')>0 THEN pp.contact ELSE '' END AS userEmail,
+        tc.id AS categoryId,tc.name AS categoryName,tc.entry_type AS entryType,tc.currency,
+        NULL AS entryName,NULL AS entryStatus,pp.player_status AS playerStatus,
+        pp.payment_status AS profilePaymentStatus,tc.price_scope AS priceScope
+      FROM tournament_player_profiles pp
+      JOIN tournament_player_categories pc ON pc.player_profile_id=pp.id
+      JOIN tournament_categories tc ON tc.id=pc.category_id AND tc.tournament_id=pp.tournament_id
+      LEFT JOIN organization_people op ON op.id=pp.organization_person_id AND op.organization_id=?
+      WHERE pp.tournament_id=? AND pp.player_status='confirmed' ORDER BY tc.sort_order,pp.display_name`
+    ).bind(allowed.tournament.organizerOrganizationId,tournamentId).all<{
+      manualProfileId:string; categoryId:string;
+    }>(),
+    env.HUAU_DB.prepare(`
+      SELECT op.id AS personId,op.user_id AS userId,pp.id AS manualProfileId,
+        trim(op.first_name||' '||op.last_name) AS userName,op.email AS userEmail,
+        tc.id AS categoryId,tc.name AS categoryName,tc.entry_type AS entryType,tc.currency,
+        e.display_name AS entryName,e.status AS entryStatus
+      FROM tournament_categories tc JOIN tournament_entries e ON e.category_id=tc.id
+      JOIN entry_members em ON em.entry_id=e.id AND em.status IN ('accepted','manual')
+      JOIN organization_people op ON op.id=em.organization_person_id AND op.organization_id=?
+      LEFT JOIN tournament_player_profiles pp ON pp.organization_person_id=op.id AND pp.tournament_id=tc.tournament_id
+      WHERE tc.tournament_id=? AND e.status NOT IN ('draft','withdrawn','rejected')
+      ORDER BY tc.sort_order,e.created_at,em.id`
+    ).bind(allowed.tournament.organizerOrganizationId,tournamentId).all<{
+      personId:string; categoryId:string; entryStatus:string;
+    }>(),
+  ]);
+  // Online row wins. Manual and accepted legacy roster rows are merged by explicit identity, not names.
+  return json({ ok:true, publicUrl:`/tournaments/${allowed.tournament.slug}`, registrations:[
+    ...online.results.map(row=>({...row,covered:Boolean(row.coveredByRegistrationId),source:"online"})),
+    ...profiles.results.map(row=>({...row,id:`profile:${row.manualProfileId}:${row.categoryId}`,isManual:true,source:"profile",status:"manual"})),
+    ...members.results.map(row=>({...row,id:`member:${row.personId}:${row.categoryId}`,isManual:true,source:"member",status:"accepted"})),
+  ] });
+}
+
 async function adminRegistrations(tournamentId: string, request: Request, env: Env, access: AccessHelpers, organizerMode = false) {
   const allowed = organizerMode
     ? await organizerFinanceAccess(tournamentId, request, env, access)
@@ -3435,7 +3496,7 @@ export async function handleRegistrationApi(request: Request, env: Env, access: 
 
   const organizerRegistrations = url.pathname.match(/^\/api\/organizer\/tournaments\/([^/]+)\/registrations$/);
   if (organizerRegistrations && request.method === "GET") {
-    return adminRegistrations(decodeURIComponent(organizerRegistrations[1]!), request, env, access, true);
+    return organizerRosterRegistrations(decodeURIComponent(organizerRegistrations[1]!), request, env, access);
   }
 
   const admin = url.pathname.match(/^\/api\/admin\/tournaments\/([^/]+)\/registrations$/);
