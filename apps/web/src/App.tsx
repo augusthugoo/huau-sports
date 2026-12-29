@@ -13,6 +13,8 @@ import { MyTournamentRegistrations } from "./TournamentRegistration";
 import { MyTournamentPayments } from "./TournamentPayments";
 import { LandingAdminPanel } from "./Landing";
 import { Landing } from "./LandingV2";
+import { RankingPublicPage } from "./RankingsPublic";
+import { RankingsAdmin } from "./RankingsAdmin";
 import { TournamentPublicEntry } from "./TournamentPublicEntry";
 import { BirthDateField } from "./BirthDateField";
 import { PlatformUsersAdmin } from "./PlatformUsersAdmin";
@@ -181,6 +183,8 @@ export function App() {
     );
   }
   if (isPending) return <LoadingScreen />;
+  const publicRankingRoute = path.match(/^\/rankings\/([a-zA-Z0-9_-]{1,64})$/);
+  if (publicRankingRoute) return <RankingPublicPage id={publicRankingRoute[1]!} locale={locale} go={go} authenticated={Boolean(session?.user)} onSignOut={() => authClient.signOut().then(() => go("/"))}/>;
   if (path === "/terms" || path === "/privacy") return <HuauLegalPage kind={path === "/terms" ? "terms" : "privacy"} locale={locale} go={go} authenticated={Boolean(session?.user)} onSignOut={() => authClient.signOut().then(() => go("/"))} />;
   if (path === "/verify-email") return <EmailVerificationScreen locale={locale} go={go} authenticated={Boolean(session?.user)} onDone={refreshMe} />;
   if (path === "/reset-password") return <ResetPasswordScreen locale={locale} go={go} />;
@@ -894,7 +898,7 @@ function TournamentList({organizationId,locale,go,me}:{organizationId:string;loc
 }
 
 function PlatformAdmin({locale,go,refreshMe}:{locale:Locale;go:(p:string)=>void;refreshMe:()=>Promise<void>}) {
-  const [section,setSection]=useState<"general"|"users">("general");
+  const [section,setSection]=useState<"general"|"users"|"rankings">("general");
   const [message,setMessage]=useState("");
   const submit=async(e:FormEvent<HTMLFormElement>)=>{
     e.preventDefault();
@@ -933,10 +937,13 @@ function PlatformAdmin({locale,go,refreshMe}:{locale:Locale;go:(p:string)=>void;
         <button className={section==="users"?"active":""} onClick={()=>setSection("users")}>
           {copy(locale,"Usuarios","Users")}
         </button>
+        <button className={section==="rankings"?"active":""} onClick={()=>setSection("rankings")}>{copy(locale,"Rankings","Rankings")}</button>
       </div>
 
       {section==="users" ? (
         <PlatformUsersAdmin locale={locale}/>
+      ) : section === "rankings" ? (
+        <RankingsAdmin locale={locale} go={go}/>
       ) : (
         <>
           <LandingAdminPanel locale={locale}/>

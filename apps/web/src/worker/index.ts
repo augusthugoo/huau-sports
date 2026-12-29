@@ -17,6 +17,7 @@ import { handlePaymentApi, refreshOrganizerCourtesyOrder } from "./payments";
 import { handleTournamentDayApi } from "./tournament-day";
 import { handleTournamentDayPublicApi } from "./tournament-day-public";
 import { handleLandingApi } from "./landing";
+import { handleRankingsApi } from "./rankings";
 import { handlePlatformUsersApi } from "./platform-users";
 import { handleTournamentOrganizerApi } from "./tournament-organizer";
 
@@ -586,6 +587,9 @@ export default {
 
     const tournamentDayPublicResponse = await handleTournamentDayPublicApi(request, env, url, { requireUser, isOrgAdmin });
     if (tournamentDayPublicResponse) return tournamentDayPublicResponse;
+
+    const rankingsResponse = await handleRankingsApi(request, env, url, { requireUser, isPlatformAdmin });
+    if (rankingsResponse) return rankingsResponse;
 
     const landingResponse = await handleLandingApi(request, env, url, { requireUser, isPlatformAdmin });
     if (landingResponse) return landingResponse;

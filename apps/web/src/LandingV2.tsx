@@ -5,6 +5,7 @@ import type { LandingTutorial } from "./LandingTutorials";
 import { defaultLandingV2AssetUrls, defaultLandingV2EditableContent, getLandingLocalizedText } from "./LandingV2Content";
 import type { LandingLocalizedText, LandingV2Content } from "./LandingV2Content";
 import "./LandingV2.css";
+import { RankingCards } from "./RankingsPublic";
 
 type Go = (path: string) => void;
 const tr = (locale: Locale, es: string, en: string) => (locale === "es" ? es : en);
@@ -98,7 +99,7 @@ export function Landing({
   const [data, setData] = useState<LandingData | null>(null);
   const [landingLoadSettled, setLandingLoadSettled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [tournamentFilter, setTournamentFilter] = useState<"upcoming" | "results">("upcoming");
+  const [tournamentFilter, setTournamentFilter] = useState<"upcoming" | "results" | "rankings">("upcoming");
   const [tournamentDot, setTournamentDot] = useState(0);
   const [desktopJourneyStep, setDesktopJourneyStep] = useState(0);
   const [headerScrolled, setHeaderScrolled] = useState(false);
@@ -550,9 +551,12 @@ export function Landing({
             <button type="button" className={tournamentFilter === "results" ? "is-active" : ""} onClick={() => setTournamentFilter("results")}>
               {c(content.tournaments.results)}
             </button>
+            <button type="button" className={tournamentFilter === "rankings" ? "is-active" : ""} onClick={() => setTournamentFilter("rankings")}>
+              {tr(locale, "Rankings", "Rankings")}
+            </button>
           </div>
 
-          {filteredTournaments.length ? (
+          {tournamentFilter === "rankings" ? <RankingCards locale={locale} go={go} /> : filteredTournaments.length ? (
             <>
               <div
                 ref={tournamentTrackRef}
