@@ -884,8 +884,8 @@ export function TournamentDayWorkspace(props: Props) {
 
       {tab === "schedule" ? (
         <section className="td-stack">
+          <EpicSchedulePolicyPanel locale={locale} snapshot={snapshot as TournamentDayReformSnapshot} mutate={mutate} busy={Boolean(busy||localPending>0)} />
           <TournamentDayPrint snapshot={snapshot} locale={locale} revision={session.publishedRevision} dirty={session.dirty} qa={Boolean((snapshot as TournamentDayReformSnapshot).localMeta?.qaFixture)}/>
-          <EpicSchedulePolicyPanel locale={locale} snapshot={snapshot as TournamentDayReformSnapshot} mutate={mutate} />
           <IntegralSchedulePanel locale={locale} snapshot={snapshot as TournamentDayReformSnapshot} mutate={mutate} allowSuspension={!operatorToken} onDownloadBackup={exportLocal} />
         </section>
       ) : null}

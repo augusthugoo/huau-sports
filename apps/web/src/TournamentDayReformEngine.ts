@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { resolveOperationalRest } from "./TournamentDayScheduleDefaults";
+import { resolveOperationalRest, resolveScheduleWaitStrategy } from "./TournamentDayScheduleDefaults";
 import { actualTeamPlayerIds } from "./TeamResultParticipants";
 import {
   buildCompetitionFromGroups,
@@ -1733,6 +1733,23 @@ function globalUnits(snapshot: TournamentDayReformSnapshot, includeCompletedStan
       });
     }
   }
+  if (settings.schedulePolicy && resolveScheduleWaitStrategy(settings) === "balanced") {
+    // The conflict index also contains entry/source aliases. Count only known
+    // profile identities for wait scoring so a pair's alias cannot turn time
+    // spent playing another category into fictitious idle time.
+    const profileByKey = new Map<string, string>();
+    for (const player of snapshot.workspace.participants.players as any[]) {
+      for (const key of [player.id, player.userId, player.organizationPersonId]) {
+        if (key) profileByKey.set(String(key), String(player.id));
+      }
+    }
+    for (const unit of units) {
+      unit.waitParticipantKeys = [...new Set(unit.participants.flatMap(key => {
+        const profileId = profileByKey.get(key);
+        return profileId ? [profileId] : [];
+      }))];
+    }
+  }
   const configured = applySchedulePolicy(snapshot, units);
   // An approved cross-day contingency has a per-match operating window;
   // retain category/phase policy for every other row.
@@ -1788,6 +1805,7 @@ export function regenerateGlobalSchedule(snapshot: TournamentDayReformSnapshot, 
       minimumRestSlots: Math.max(0, Number(settings.minimumRestSlots ?? 1)),
       preferredRestSlots: Math.max(0, Number(settings.preferredRestSlots ?? settings.minimumRestSlots ?? 1)),
       stepMinutes: 1,
+      ...(settings.schedulePolicy ? { waitStrategy: resolveScheduleWaitStrategy(settings) } : {}),
       regenerateOnlyUnlocked: Boolean(options.onlyUnlocked),
     },
     units,
@@ -2154,6 +2172,7 @@ export function previewDaySuspension(
       minimumRestSlots: Math.max(0, Number(settings.minimumRestSlots ?? 1)),
       preferredRestSlots: Math.max(0, Number(settings.preferredRestSlots ?? settings.minimumRestSlots ?? 1)),
       stepMinutes: 1,
+      ...(settings.schedulePolicy ? { waitStrategy: resolveScheduleWaitStrategy(settings) } : {}),
     },
     units: plannedUnits, locks, closedCourts: meta.schedule.closedCourts,
     breaks: [...meta.schedule.breaks, newBreak],

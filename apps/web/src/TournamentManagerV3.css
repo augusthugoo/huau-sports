@@ -495,3 +495,56 @@
 }
 .huau-console-v3 .td-day .td-drawer button.light {background:#171613!important;color:#fff!important;border-color:#171613!important}
 @media(max-width:650px){.huau-console-v3 .td-day .td-drawer{width:min(100vw,620px)}}
+
+/* Operational schedule: the actions and actual generated overview stay above
+   the collapsed category controls; the schedule grid and tools remain below. */
+.huau-console-v3 .td-day .h5-schedule-actions,
+.huau-console-v3 .td-day .h5-generated-summary {
+  display:grid;gap:12px;min-width:0;padding:16px;
+  border:1px solid var(--h4-line);border-radius:12px;background:var(--h4-white);
+  color:var(--h4-ink);
+}
+.huau-console-v3 .td-day .h5-schedule-actions>div:first-child,
+.huau-console-v3 .td-day .h5-generated-summary>header {display:grid;gap:4px}
+.huau-console-v3 .td-day .h5-schedule-actions small,
+.huau-console-v3 .td-day .h5-generated-summary small {color:var(--h4-secondary);font-size:12px;line-height:1.5}
+.huau-console-v3 .td-day .h5-schedule-actions .form-actions {display:flex;flex-wrap:wrap;gap:8px}
+.huau-console-v3 .td-day .h5-schedule-actions button {min-height:44px;max-width:100%;white-space:normal}
+.huau-console-v3 .td-day .h5-summary-days {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px}
+.huau-console-v3 .td-day .h5-summary-days>article {display:grid;min-width:0;gap:4px;padding:12px;background:var(--h4-soft);border:1px solid var(--h4-line);border-radius:10px}
+.huau-console-v3 .td-day .h5-summary-days>article>b {font-size:12px}
+.huau-console-v3 .td-day .h5-generated-summary h3 {font-size:14px;margin:0}
+.huau-console-v3 .td-day .h5-wait-counts {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.huau-console-v3 .td-day .h5-wait-counts>span {display:grid;gap:3px;min-width:0;padding:10px;background:var(--h4-soft);border:1px solid var(--h4-line);border-radius:10px;font-size:11px}
+.huau-console-v3 .td-day .h5-wait-counts>span>b {font-size:22px;color:var(--h4-ink)}
+.huau-console-v3 .td-day .h5-wait-counts>span:last-child {background:#f7e6df}
+.huau-console-v3 .td-day .h5-wait-details summary {cursor:pointer;min-height:36px}
+.huau-console-v3 .td-day .h5-wait-table {display:grid;gap:3px}
+.huau-console-v3 .td-day .h5-wait-table>[role=row] {display:grid;grid-template-columns:minmax(0,1fr) repeat(3,minmax(36px,48px));gap:6px;align-items:center;padding:7px 0;border-bottom:1px solid var(--h4-line);font-size:12px}
+.huau-console-v3 .td-day .h5-wait-table>[role=row]>:not(:first-child) {text-align:right}
+.huau-console-v3 .td-day .h5-wait-table>[role=row]>:first-child {overflow-wrap:anywhere}
+.huau-console-v3 .td-day .epic-flow-row {grid-template-columns:35px minmax(0,1fr) 76px!important}
+.huau-console-v3 .td-day .h5-flow-details {grid-column:2;grid-row:1}
+.huau-console-v3 .td-day .h5-flow-reorder {grid-column:3;grid-row:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;align-self:start;padding-top:6px}
+.huau-console-v3 .td-day .h5-flow-reorder button {min-width:0;width:100%;height:38px;padding:0!important;border:1px solid var(--h4-line);border-radius:8px;color:var(--h4-ink);background:var(--h4-white);font-size:17px;cursor:pointer}
+.huau-console-v3 .td-day .h5-flow-reorder button:disabled {opacity:.45;cursor:default}
+.huau-console-v3 .td-day .epic-flow-advanced-grid {grid-template-columns:1fr!important}
+.huau-console-v3 .td-day .h5-category-advanced {min-width:0;border:1px solid var(--h4-line);border-radius:10px;background:var(--h4-soft)}
+.huau-console-v3 .td-day .h5-category-advanced>summary {cursor:pointer;padding:10px!important;font-weight:600;overflow-wrap:anywhere}
+.huau-console-v3 .td-day .h5-category-advanced>div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:10px;padding:10px;border-top:1px solid var(--h4-line)}
+.huau-console-v3 .td-day .h5-category-advanced label {display:grid;gap:5px;min-width:0}
+.huau-console-v3 .td-day .h5-category-advanced label>span {white-space:normal;line-height:1.35}
+.huau-console-v3 .td-day .h5-flow-fields>label>span {min-height:2.8em!important}
+.huau-console-v3 .td-day .h5-flow-fields>label>input,.huau-console-v3 .td-day .h5-flow-fields>label>select {font-size:13px!important;min-height:42px}
+.huau-console-v3 .td-day .epic-day-windows article>label>span {min-height:2.6em!important}
+.huau-console-v3 .td-day .epic-day-windows article>label>input {font-size:13px!important;min-height:42px}
+@media(max-width:520px){
+  .huau-console-v3 .td-day .epic-policy-panel {padding:12px!important}
+  .huau-console-v3 .td-day .epic-flow-row {grid-template-columns:minmax(0,1fr) 76px!important}
+  .huau-console-v3 .td-day .epic-flow-handle {display:none}
+  .huau-console-v3 .td-day .h5-flow-details {grid-column:1}
+  .huau-console-v3 .td-day .h5-flow-reorder {grid-column:2}
+  .huau-console-v3 .td-day .h5-flow-fields>label>span {min-height:0!important}
+  .huau-console-v3 .td-day .h5-schedule-actions .form-actions button {width:100%;flex:1 1 100%}
+}
+.huau-console-v3 .td-day .h5-schedule-form {display:grid;gap:16px;min-width:0;margin:0;padding:0;border:0}

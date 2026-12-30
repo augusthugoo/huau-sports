@@ -1,9 +1,13 @@
 import { expect, it } from "vitest";
-import { operationalReservationMode, resolveOperationalRest } from "./TournamentDayScheduleDefaults";
+import { operationalReservationMode, resolveOperationalRest, resolveScheduleWaitStrategy } from "./TournamentDayScheduleDefaults";
 
-it("uses a soft 20-minute default for the operational plan", () => {
-  expect(resolveOperationalRest({}, {}, "group")).toEqual({ minimum: 0, preferred: 20 });
-  expect(resolveOperationalRest({}, {}, "final")).toEqual({ minimum: 0, preferred: 20 });
+it("defaults new balanced plans to no extra recovery, while legacy plans retain 20 minutes", () => {
+  expect(resolveScheduleWaitStrategy({})).toBe("balanced");
+  expect(resolveScheduleWaitStrategy({schedulePolicy:{}})).toBe("legacy");
+  expect(resolveScheduleWaitStrategy({schedulePolicy:{waitStrategy:"balanced"}})).toBe("balanced");
+  expect(resolveOperationalRest({}, {}, "group")).toEqual({ minimum: 0, preferred: 0 });
+  expect(resolveOperationalRest({}, {}, "final")).toEqual({ minimum: 0, preferred: 0 });
+  expect(resolveOperationalRest({schedulePolicy:{}}, {}, "group")).toEqual({ minimum: 0, preferred: 20 });
 });
 it("preserves explicit zero, existing per-phase rules and stronger minimums", () => {
   const settings = { scheduleMinimumRestMinutes: 5, schedulePreferredRestMinutes: 12 };

@@ -20,6 +20,8 @@ export type GlobalScheduleUnit = {
   legNumber?: number | null;
   barrierKey?: string | null;
   participants: string[];
+  /** Canonical known players for wait scoring; conflict detection still uses all participant keys. */
+  waitParticipantKeys?: string[];
   dependencyIds?: string[];
   dependencyRestSlots?: number;
   dependencyRestMinutes?: number;
@@ -86,6 +88,8 @@ export type GlobalScheduleSettings = {
   preferredRestMinutes?: number;
   stepMinutes?: number;
   regenerateOnlyUnlocked?: boolean;
+  /** Rank legal simultaneous starts by long same-category idle waits. Legacy is the fallback. */
+  waitStrategy?: "balanced" | "legacy";
 };
 
 export type GlobalScheduleRubberAssignment = GlobalScheduleRubber & {
@@ -207,6 +211,7 @@ type ScheduleIndexes = {
   byCourt: Map<number, GlobalScheduleAssignment[]>;
   byCategory: Map<string, GlobalScheduleAssignment[]>;
   byParticipant: Map<string, GlobalScheduleAssignment[]>;
+  byWaitParticipant: Map<string, GlobalScheduleAssignment[]>;
   continuityLastEnd: Map<string, number>;
   eventTimes: Set<number>;
 };
@@ -219,6 +224,7 @@ function createScheduleIndexes(
     byCourt: new Map(),
     byCategory: new Map(),
     byParticipant: new Map(),
+    byWaitParticipant: new Map(),
     continuityLastEnd: new Map(),
     eventTimes: new Set([
       ...closedCourts.map((row) => row.endAt),
@@ -231,6 +237,7 @@ function indexScheduleAssignment(
   indexes: ScheduleIndexes,
   assignment: GlobalScheduleAssignment,
   unit: GlobalScheduleUnit,
+  balanceWaits: boolean,
 ) {
   for (const occupied of occupiedCourts(assignment)) {
     const courtRows = indexes.byCourt.get(occupied.court) ?? [];
@@ -249,6 +256,14 @@ function indexScheduleAssignment(
     indexes.byParticipant.set(participant, rows);
   }
 
+  if (balanceWaits) {
+    for (const participant of new Set((unit.waitParticipantKeys ?? unit.participants).filter(Boolean))) {
+      const rows = indexes.byWaitParticipant.get(participant) ?? [];
+      rows.push(assignment);
+      indexes.byWaitParticipant.set(participant, rows);
+    }
+  }
+
   if (unit.continuityKey) {
     const key = `${unit.date}:${unit.continuityKey}`;
     indexes.continuityLastEnd.set(
@@ -261,6 +276,43 @@ function indexScheduleAssignment(
   }
 
   indexes.eventTimes.add(assignment.endAt);
+}
+
+/**
+ * Longest full idle round of a known participant since their previous
+ * same-category match today. Time actually occupied by another category is
+ * not idle. Missing participants (e.g. provisional finals) provide no signal.
+ * This is only a scoring preference, never a scheduling constraint.
+ */
+function idleRounds(
+  unit: GlobalScheduleUnit,
+  startAt: number,
+  indexes: ScheduleIndexes,
+  unitsById: Map<string, GlobalScheduleUnit>,
+): number {
+  // Team rosters may not be the actual lineup, so don't infer team wait times.
+  if (unit.kind !== "standard") return 0;
+  let longest = 0;
+  for (const participant of new Set((unit.waitParticipantKeys ?? unit.participants).filter(Boolean))) {
+    const sameDay = (indexes.byWaitParticipant.get(participant) ?? [])
+      .filter(row => unitsById.get(row.unitId)?.date === unit.date);
+    let previousEnd = -Infinity;
+    for (const row of sameDay) {
+      if (row.categoryId === unit.categoryId && row.endAt <= startAt) {
+        previousEnd = Math.max(previousEnd, row.endAt);
+      }
+    }
+    if (!Number.isFinite(previousEnd)) continue;
+    // Hard clash validation guarantees non-overlapping blocks for this player.
+    let idleMs = startAt - previousEnd;
+    for (const row of sameDay) {
+      if (row.categoryId !== unit.categoryId) {
+        idleMs -= Math.max(0, Math.min(startAt, row.endAt) - Math.max(previousEnd, row.startAt));
+      }
+    }
+    longest = Math.max(longest, Math.floor(Math.max(0, idleMs) / (restSlotMinutes(unit) * MINUTE)));
+  }
+  return longest;
 }
 
 function restMsFor(
@@ -1038,7 +1090,7 @@ export function generateGlobalTournamentSchedule(input: {
     assignment: GlobalScheduleAssignment,
     unit: GlobalScheduleUnit,
   ) => {
-    indexScheduleAssignment(indexes, assignment, unit);
+    indexScheduleAssignment(indexes, assignment, unit, settings.waitStrategy === "balanced");
     indexReservationAssignment(
       reservationContext,
       assignment,
@@ -1132,6 +1184,7 @@ export function generateGlobalTournamentSchedule(input: {
       courts: number[];
       startAt: number;
       preferred: boolean;
+      idleRounds?: number;
     }> = [];
     let earliestCandidateStart = Number.POSITIVE_INFINITY;
 
@@ -1214,8 +1267,16 @@ export function generateGlobalTournamentSchedule(input: {
 
     if (!candidates.length) continue;
 
+    // Only compare candidates at the same earliest legal start: balancing
+    // must not leave a currently usable court empty or weaken any hard rule.
+    if (settings.waitStrategy === "balanced") {
+      for (const candidate of candidates) {
+        candidate.idleRounds = idleRounds(candidate.unit, candidate.startAt, indexes, unitsById);
+      }
+    }
     candidates.sort(
       (a, b) =>
+        (b.idleRounds ?? 0) - (a.idleRounds ?? 0) ||
         Number(b.preferred) - Number(a.preferred) ||
         compareReadyUnits(a.unit, b.unit, indexes) ||
         a.court - b.court ||

@@ -1,8 +1,9 @@
-import { resolveOperationalRest, operationalReservationMode } from "./TournamentDayScheduleDefaults";
+import { resolveOperationalRest, resolveScheduleWaitStrategy, operationalReservationMode } from "./TournamentDayScheduleDefaults";
+import { summarizeGeneratedSchedule } from "./TournamentDayScheduleSummary";
 import { showActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { actualTeamPlayerIds } from "./TeamResultParticipants";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
 import {
@@ -22,6 +23,7 @@ import type {
 } from "@huau/core";
 import {
   ensureDayLocalMeta,
+  regenerateGlobalSchedule,
   setDayTeamCourts,
   markStructureDirty,
   moveLocalStandardEntryToGroup,
@@ -1436,10 +1438,21 @@ function preventScheduleWheelMutation(event: any) {
   }
 }
 
-export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: Locale; snapshot: TournamentDayReformSnapshot; mutate: EpicDayMutate }) {
+export function EpicSchedulePolicyPanel({ locale, snapshot, mutate, busy = false }: { locale: Locale; snapshot: TournamentDayReformSnapshot; mutate: EpicDayMutate; busy?: boolean }) {
   const settings = snapshot.workspace.core.settings as any;
   const categories = snapshot.workspace.core.categories as any[];
   const existing = settings.schedulePolicy ?? { mode: "manual_flow", categories: {} };
+  const planRevision = Number(settings.schedulePlanRevision ?? 0);
+  const [draftDirty,setDraftDirty] = useState(false);
+  const report = useMemo(() => summarizeGeneratedSchedule(snapshot), [snapshot]);
+  const suspended = Boolean(snapshot.localMeta?.schedule?.suspensionApplied);
+  useEffect(() => { setDraftDirty(false); }, [planRevision]);
+  const regenerate = (onlyUnlocked: boolean) => {
+    if (busy || draftDirty || suspended) return;
+    void mutate(next => { regenerateGlobalSchedule(next, {onlyUnlocked}); },
+      onlyUnlocked ? tr(locale,"Se regeneró sólo lo no bloqueado.","Only unlocked blocks were regenerated.")
+        : tr(locale,"Cronograma global regenerado.","Global schedule regenerated."));
+  };
 
   const fallbackDate = (category: any) => {
     const local = ensureDayLocalMeta(snapshot).schedule.categoryDates?.[String(category.id)];
@@ -1525,7 +1538,8 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
   }, [categories.length]);
 
   const move = (list: string[], setList: (value: string[]) => void, dragged: string, target: string) => {
-    if (!dragged || dragged === target) return;
+    if (busy || !dragged || dragged === target || !list.includes(dragged)) return;
+    setDraftDirty(true);
     const next = list.filter((id) => id !== dragged);
     const targetIndex = next.indexOf(target);
     next.splice(targetIndex < 0 ? next.length : targetIndex, 0, dragged);
@@ -1632,6 +1646,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (busy) return;
     const data = new FormData(event.currentTarget);
 
     for (const day of operationalDays) {
@@ -1804,6 +1819,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
 
       targetSettings.schedulePolicy = {
         mode: "manual_flow",
+        waitStrategy: data.get("waitStrategy") === "balanced" ? "balanced" : "legacy",
         days: dayRules,
         categories: categoryRules,
       };
@@ -1839,6 +1855,15 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
     const rule = existing.categories?.[id] ?? {};
     const isGroup = phase === "group";
     if (!isGroup && finalModes[id] === "after_groups") return null;
+    const visibleOrder = isGroup ? order : order.filter(categoryId=>finalModes[categoryId]!=="after_groups");
+    const visibleIndex = visibleOrder.indexOf(id);
+    const reorder = (direction: -1 | 1) => {
+      const target = visibleOrder[visibleIndex+direction];
+      if (!target) return;
+      const next=[...order],targetIndex=next.indexOf(target);
+      [next[index],next[targetIndex]]=[next[targetIndex]!,next[index]!];
+      setOrder(next);setDraftDirty(true);
+    };
     const shared = sharedParticipantSummary(snapshot, id);
     const baseDate = fallbackDate(category);
     const date = String(isGroup ? rule.groupDate ?? baseDate : rule.finalDate ?? rule.groupDate ?? baseDate);
@@ -1914,8 +1939,12 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
           event.dataTransfer.setData("text/plain",id);
         }}
       >☰</span>
+      <div className="h5-flow-reorder">
+        <button type="button" disabled={visibleIndex === 0 || busy} aria-label={tr(locale,`Subir ${category.name}`,`Move ${category.name} up`)} onClick={()=>reorder(-1)}>↑</button>
+        <button type="button" disabled={visibleIndex === visibleOrder.length-1 || busy} aria-label={tr(locale,`Bajar ${category.name}`,`Move ${category.name} down`)} onClick={()=>reorder(1)}>↓</button>
+      </div>
       <details className="h5-flow-details">
-        <summary className="h5-flow-summary"><strong>{index + 1}. {category.name}</strong><span>{isGroup ? `${realGroupMatches(id)} ${tr(locale,"partidos/series","matches/encounters")}` : tr(locale,"Fase final","Final phase")}</span><b aria-hidden="true">⌄</b></summary>
+        <summary className="h5-flow-summary"><strong>{visibleIndex + 1}. {category.name}</strong><span>{isGroup ? `${realGroupMatches(id)} ${tr(locale,"partidos/series","matches/encounters")}` : tr(locale,"Fase final","Final phase")}</span><b aria-hidden="true">⌄</b></summary>
         <div className="h5-flow-fields">
       <div className="epic-flow-category">
         <small>
@@ -1954,10 +1983,10 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
         {finalPlan.rounds.map((round)=><option key={round.roundNumber} value={round.roundNumber}>{finalRoundLabel(locale,round.label)}</option>)}
       </select></label> : null}
       <label className="epic-flow-start-field"><span>{tr(locale,"No antes de","Not before")}</span><input name={`${phase}Start:${id}`} type="time" defaultValue={startValue}/><small>{startValue ? tr(locale,"ancla manual","manual anchor") : tr(locale,`vacío = continúa la cola desde ${effectiveStart}`,`blank = continue queue from ${effectiveStart}`)}</small></label>
-      <label><span>{tr(locale,"Hasta","Until")}</span><input name={`${phase}End:${id}`} type="time" defaultValue={endValue}/></label>
-      <label><span>{tr(locale,"Min/partido","Min/match")}</span><input name={`${phase}Minutes:${id}`} type="number" min="5" defaultValue={minutes}/></label>
-      <label><span>{tr(locale,"Desc. mín.","Min rest")}</span><input name={`${phase}MinRest:${id}`} type="number" min="0" defaultValue={minRest}/></label>
-      <label><span>{tr(locale,"Desc. objetivo","Target rest")}</span><input name={`${phase}PreferredRest:${id}`} type="number" min="0" defaultValue={preferredRest}/></label>
+      <label><span>{tr(locale,"Hora límite","Latest end")}</span><input name={`${phase}End:${id}`} type="time" defaultValue={endValue}/></label>
+      <label><span>{tr(locale,"Duración del partido (min)","Match duration (min)")}</span><input name={`${phase}Minutes:${id}`} type="number" min="5" defaultValue={minutes}/></label>
+      <label><span>{tr(locale,"Descanso mínimo (min)","Minimum rest (min)")}</span><input name={`${phase}MinRest:${id}`} type="number" min="0" defaultValue={minRest}/></label>
+      <label><span>{tr(locale,"Recuperación preferida (min)","Preferred recovery (min)")}</span><input name={`${phase}PreferredRest:${id}`} type="number" min="0" defaultValue={preferredRest}/></label>
       <label><span>{tr(locale,"Canchas reservadas","Reserved courts")}</span><input name={`${phase}Reserved:${id}`} type="number" min="1" placeholder="—" defaultValue={reservedCourts}/></label>
       <label><span>{tr(locale,"Uso de reserva","Reservation use")}</span><select name={`${phase}ReservationMode:${id}`} defaultValue={reservationMode}>
         <option value="strict">{tr(locale,"Estricto · no prestar huecos","Strict · do not lend gaps")}</option>
@@ -1972,15 +2001,60 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
     <div className="panel-title"><div>
       <div className="eyebrow">{tr(locale,"PLAN OPERATIVO · CONTROL MANUAL","OPERATIONAL PLAN · MANUAL CONTROL")}</div>
       <h2>{tr(locale,"Vos definís el torneo; HUAU resuelve las canchas","You define the tournament; HUAU resolves the courts")}</h2>
-      <p className="muted">{tr(locale,"Pensalo como bloques de operación. En modo estricto HUAU no presta un hueco temporal por descanso, pero adapta la reserva cuando cambia estructuralmente la ronda: por ejemplo 4 cuartos → 2 semifinales → 1 final. Cuando una ronda o categoría libera capacidad real, la siguiente prioridad puede usarla.","Think in operating blocks. In strict mode HUAU does not lend a temporary rest gap, but it adapts the reservation when the round structurally changes: for example 4 quarterfinals → 2 semifinals → 1 final. When a round or category releases real capacity, the next priority can use it.")}</p>
+      <p className="muted">{tr(locale,"Definí horarios, canchas y categorías. Las reservas estrictas no prestan huecos temporales; las flexibles permiten compartirlos. Los descansos mínimos son obligatorios.","Set times, courts and categories. Strict reservations do not lend temporary gaps; flexible reservations share them. Minimum rests are mandatory.")}</p>
     </div></div>
 
-    <div className="epic-policy-legend">
-      <span><b>{tr(locale,"DURO","HARD")}</b>{tr(locale,"ventana del día · ancla · descanso mínimo · reserva estricta de canchas","day window · anchor · minimum rest · strict court reservation")}</span>
-      <span><b>{tr(locale,"FLEXIBLE","FLEXIBLE")}</b>{tr(locale,"permite prestar huecos de una reserva mientras otra categoría descansa","allows reservation gaps to be used while another category rests")}</span>
-    </div>
+    <form onSubmit={save} onChange={()=>setDraftDirty(true)} onWheelCapture={preventScheduleWheelMutation} className="td-stack">
+      <fieldset disabled={busy} className="h5-schedule-form">
+      <div className="h5-schedule-actions">
+        <div role="status" aria-live="polite">
+          <strong>{draftDirty ? tr(locale,"Cambios sin guardar","Unsaved changes") : report.stale ? tr(locale,"Plan guardado · falta regenerar","Plan saved · regenerate needed") : !report.scheduledUnits ? tr(locale,"Sin cronograma generado","No generated schedule") : tr(locale,"Plan guardado","Plan saved")}</strong>
+          <small>{draftDirty ? tr(locale,"Guardá el plan antes de regenerar.","Save the plan before regenerating.") : tr(locale,"Guardar y regenerar son acciones locales. Ninguna publica el cronograma.","Save and regenerate are local actions. Neither publishes the schedule.")}</small>
+        </div>
+        <div className="form-actions">
+          <button type="submit" className="light" disabled={busy}>{tr(locale,"Guardar plan operativo","Save operational plan")}</button>
+          <button type="button" className="light" disabled={busy||draftDirty||suspended} onClick={()=>regenerate(false)}>{tr(locale,"Regenerar cronograma completo","Regenerate complete schedule")}</button>
+          <button type="button" className="ghost" disabled={busy||draftDirty||suspended} onClick={()=>regenerate(true)}>{tr(locale,"Regenerar solo no bloqueados","Regenerate unlocked only")}</button>
+        </div>
+        {suspended?<small role="status">{tr(locale,"Hay una contingencia aplicada: usá la herramienta de suspensión o recuperá el respaldo.","A contingency is active: use the suspension tool or recover the backup.")}</small>:null}
+      </div>
 
-    <form onSubmit={save} onWheelCapture={preventScheduleWheelMutation} className="td-stack">
+      <section className="h5-generated-summary" aria-label={tr(locale,"Resumen del cronograma generado","Generated schedule summary")}>
+        <header>
+          <strong>{tr(locale,"Cronograma generado","Generated schedule")}</strong>
+          <span>{report.scheduledUnits} {tr(locale,"bloques programados","scheduled blocks")} · {report.conflicts} {tr(locale,"conflictos","conflicts")} · {report.unscheduled} {tr(locale,"sin programar por conflicto","unscheduled due to conflicts")}</span>
+          {report.stale||draftDirty?<small>{tr(locale,"Este resumen corresponde al cronograma anterior. Guardá los cambios y regenerá para evaluarlos.","This summary reflects the previous schedule. Save changes and regenerate to evaluate them.")}</small>:null}
+        </header>
+        {report.days.length ? <div className="h5-summary-days">{report.days.map(day=><article key={day.day}>
+          <b>{new Date(`${day.day}T12:00:00`).toLocaleDateString(locale==="es"?"es-UY":"en-US",{weekday:"short",day:"numeric",month:"numeric"})}</b>
+          <strong>{tr(locale,"Termina","Ends")} {new Date(day.endAt).toLocaleTimeString(locale==="es"?"es-UY":"en-US",{hour:"2-digit",minute:"2-digit",hour12:false})}</strong>
+          <small>{day.rows} {tr(locale,"partidos / reservas","matches / slots")} · {day.courts} {tr(locale,"canchas usadas","courts used")}</small>
+          {day.provisional>0?<small>{day.provisional} {tr(locale,"reservas sin definir","unresolved slots")}</small>:null}
+        </article>)}</div>:<small>{tr(locale,"Regenerá el cronograma para ver los horarios reales planificados.","Regenerate to see the actual planned times.")}</small>}
+        {!report.stale && report.waits.short + report.waits.two + report.waits.long > 0 ? <>
+          <h3>{tr(locale,"Esperas dentro de una categoría","Waits within a category")}</h3>
+          <div className="h5-wait-counts">
+            <span><b>{report.waits.short}</b>{tr(locale,"0–1 turno libre","0–1 idle round")}</span>
+            <span><b>{report.waits.two}</b>{tr(locale,"2 turnos libres","2 idle rounds")}</span>
+            <span><b>{report.waits.long}</b>{tr(locale,"3+ turnos libres","3+ idle rounds")}</span>
+          </div>
+          <small>{tr(locale,`Intervalos de ${report.waits.knownPlayers} jugadores conocidos, descontando partidos de otras categorías en el mismo día. 1 turno = duración de la fase. No incluye equipos ni finales sin participantes definidos.`,`Intervals for ${report.waits.knownPlayers} known players, excluding time spent playing other categories on the same day. 1 round = phase duration. Excludes teams and unresolved finalists.`)}</small>
+          <details className="h5-wait-details"><summary>{tr(locale,"Ver esperas por categoría","View waits by category")}</summary>
+            <div className="h5-wait-table" role="table" aria-label={tr(locale,"Esperas por categoría","Waits by category")}>
+              <div role="row"><b role="columnheader">{tr(locale,"Categoría","Category")}</b><b role="columnheader">0–1</b><b role="columnheader">2</b><b role="columnheader">3+</b></div>
+              {report.waits.categories.map(row=><div role="row" key={row.id}><span role="cell">{row.name}</span><span role="cell">{row.short}</span><span role="cell">{row.two}</span><span role="cell">{row.long}</span></div>)}
+            </div>
+          </details>
+        </>:null}
+      </section>
+      <label>
+        <span>{tr(locale,"Estrategia del cronograma","Schedule strategy")}</span>
+        <select name="waitStrategy" defaultValue={resolveScheduleWaitStrategy(settings)}>
+          <option value="balanced">{tr(locale,"Equilibrado · evitar esperas largas","Balanced · avoid long waits")}</option>
+          <option value="legacy">{tr(locale,"Tradicional · priorizar recuperación y orden","Traditional · prioritize recovery and order")}</option>
+        </select>
+        <small>{tr(locale,"Equilibrado busca 0–1 turno libre entre partidos de la misma categoría. Un turno dura lo que configurás por fase. No agrega descanso obligatorio.","Balanced aims for 0–1 idle round between matches in the same category. A round uses the configured phase duration. It adds no mandatory rest.")}</small>
+      </label>
       <section className="epic-day-windows">
       <header><strong>{tr(locale,"Ventana y canchas por día","Window and courts by day")}</strong><small>{tr(locale,"Ésta es la autoridad operativa. No hay otro “inicio global” que tengas que mantener a mano.","This is the operating authority. There is no second “global start” to maintain manually.")}</small></header>
       <div>
@@ -1989,7 +2063,7 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
           return <article key={day}>
             <b>{day}</b>
             <label><span>{tr(locale,"Inicio","Start")}</span><input name={`dayStart:${day}`} type="time" defaultValue={String(dayRule.start??settings.dailyStart??"09:00")} required/></label>
-            <label><span>{tr(locale,"Fin duro","Hard end")}</span><input name={`dayEnd:${day}`} type="time" defaultValue={String(dayRule.end??settings.dailyEnd??"20:00")} required/></label>
+            <label><span>{tr(locale,"Hora límite","Latest end")}</span><input name={`dayEnd:${day}`} type="time" defaultValue={String(dayRule.end??settings.dailyEnd??"20:00")} required/></label>
             <label><span>{tr(locale,"Canchas","Courts")}</span><input name={`dayCourts:${day}`} type="number" min="1" defaultValue={Math.max(1,Number(dayRule.courts??snapshot.workspace.core.tournament.courtCount??1))}/></label>
             <label><span>{tr(locale,"Cancha finales / TV","Finals / TV court")}</span><input name={`dayFinalCourt:${day}`} type="number" min="1" max={Math.max(1,Number(dayRule.courts??snapshot.workspace.core.tournament.courtCount??1))} placeholder="—" defaultValue={dayRule.finalCourt??""}/></label>
           </article>;
@@ -1997,16 +2071,17 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
       </div>
     </section>
 
+    <details className="epic-advanced"><summary>{tr(locale,"Estimación de capacidad (sólo grupos)","Capacity estimate (groups only)")}</summary>
     <div className="epic-capacity-grid">
       {capacityRows.map((row)=><span key={row.day} className={row.occupancy > 100 ? "over" : row.occupancy >= 85 ? "tight" : ""}>
         <b>{row.day}</b>
         <strong>{row.matches} {tr(locale,"partidos/series de grupos","group matches/series")} · {Math.floor(row.minutes/60)}h {row.minutes%60}m</strong>
         <small>{tr(locale,"Capacidad teórica","Theoretical capacity")}: {Math.floor(row.capacity/60)}h {row.capacity%60}m · {row.occupancy}%</small>
       </span>)}
-    </div>
+    </div></details>
 
       <section className="epic-flow-phase">
-        <header><div><span>1</span><div><strong>{tr(locale,"Grupos","Groups")}</strong><small>{tr(locale,"Arrastrá para definir la cola de entrada del día.","Drag to define the day's entry queue.")}</small></div></div></header>
+        <header><div><span>1</span><div><strong>{tr(locale,"Grupos","Groups")}</strong><small>{tr(locale,"Arrastrá o usá las flechas para definir el orden de entrada.","Drag or use the arrows to set the entry order.")}</small></div></div></header>
         <div className="epic-flow-table">{renderPhaseRows("group",groupOrder,setGroupOrder)}</div>
       </section>
 
@@ -2021,8 +2096,9 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
           {categories.map((category)=>{
             const id=String(category.id);
             const rule=existing.categories?.[id]??{};
-            return <section key={`advanced:${id}`}>
-              <strong>{category.name}</strong>
+            return <details className="h5-category-advanced" key={`advanced:${id}`}>
+              <summary>{category.name}</summary>
+              <div>
               <label><span>{tr(locale,"Ritmo grupos","Group rhythm")}</span><select name={`groupSequence:${id}`} defaultValue={String(rule.groupSequence??rule.sequence??"rounds")}>
                 <option value="rounds">{tr(locale,"Rondas compactas","Compact rounds")}</option>
                 <option value="free">{tr(locale,"Libre","Free")}</option>
@@ -2036,12 +2112,21 @@ export function EpicSchedulePolicyPanel({ locale, snapshot, mutate }: { locale: 
               <label><span>{tr(locale,"Canchas permitidas","Allowed courts")}</span><input name={`allowed:${id}`} placeholder={tr(locale,"vacío = todas","empty = all")} defaultValue={(rule.allowedCourts??[]).join(",")}/></label>
               <label><span>{tr(locale,"Canchas preferidas","Preferred courts")}</span><input name={`preferred:${id}`} placeholder="1,2" defaultValue={(rule.preferredCourts??[]).join(",")}/></label>
               <label><span>{tr(locale,"Canchas exclusivas","Exclusive courts")}</span><input name={`exclusive:${id}`} placeholder="—" defaultValue={(rule.exclusiveCourts??[]).join(",")}/></label>
-            </section>;
+              </div>
+            </details>;
           })}
         </div>
       </details>
 
-      <button className="light epic-primary">{tr(locale,"Guardar plan operativo","Save operational plan")}</button>
+      <div className="h5-schedule-actions">
+        <small>{draftDirty ? tr(locale,"Guardá los cambios antes de regenerar.","Save changes before regenerating.") : report.stale ? tr(locale,"Plan guardado. Ya podés regenerar.","Plan saved. You can regenerate now.") : tr(locale,"Las acciones son locales; no publican el cronograma.","Actions are local; they do not publish the schedule.")}</small>
+        <div className="form-actions">
+          <button type="submit" className="light" disabled={busy}>{tr(locale,"Guardar plan operativo","Save operational plan")}</button>
+          <button type="button" className="light" disabled={busy||draftDirty||suspended} onClick={()=>regenerate(false)}>{tr(locale,"Regenerar cronograma completo","Regenerate complete schedule")}</button>
+          <button type="button" className="ghost" disabled={busy||draftDirty||suspended} onClick={()=>regenerate(true)}>{tr(locale,"Regenerar solo no bloqueados","Regenerate unlocked only")}</button>
+        </div>
+      </div>
+      </fieldset>
     </form>
   </article>;
 }

@@ -679,3 +679,116 @@ it("respects both categories' hard rest irrespective of assignment order", () =>
     expect(result.assignments[1]!.startAt - result.assignments[0]!.endAt).toBeGreaterThanOrEqual(20 * 60_000);
   }
 });
+
+const balancedSettings = {
+  ...base, courtCount: 1, minimumRestSlots: 0, preferredRestSlots: 0,
+  waitStrategy: "balanced" as const,
+};
+const scheduleTime = (clock: string) => new Date(`2026-11-15T${clock}:00`).getTime();
+
+it("prioritizes long same-category waits over fresh starts without delaying a legal court", () => {
+  const units = [
+    standard("prior", "A", ["p1", "p2"], { durationMinutes: 20 }),
+    standard("aged", "A", ["p1", "p3"], { durationMinutes: 20, notBefore: "10:00" }),
+    standard("fresh", "B", ["p4", "p5"], { durationMinutes: 20, notBefore: "10:00", priority: 10 }),
+  ];
+  const locks = [{ unitId: "prior", court: 1, startAt: scheduleTime("09:00"), endAt: scheduleTime("09:20") }];
+  const result = generateGlobalTournamentSchedule({ settings: balancedSettings, units, locks });
+  expect(result.complete).toBe(true);
+  expect(result.assignments.find(row => row.unitId === "aged")!.startAt).toBe(scheduleTime("10:00"));
+  const legacy = generateGlobalTournamentSchedule({ settings: { ...balancedSettings, waitStrategy: "legacy" }, units, locks });
+  expect(legacy.assignments.find(row => row.unitId === "fresh")!.startAt).toBe(scheduleTime("10:00"));
+});
+
+it("normalizes wait age using the candidate phase duration instead of fixed minutes", () => {
+  const units = [
+    standard("single-prior", "S", ["s"], { durationMinutes: 15 }),
+    standard("double-prior", "D", ["d"], { durationMinutes: 20 }),
+    standard("single-next", "S", ["s"], { durationMinutes: 15, notBefore: "10:00" }),
+    standard("double-next", "D", ["d"], { durationMinutes: 20, notBefore: "10:00", priority: 10 }),
+  ];
+  const locks = [
+    { unitId: "single-prior", court: 1, startAt: scheduleTime("09:10"), endAt: scheduleTime("09:25") },
+    { unitId: "double-prior", court: 1, startAt: scheduleTime("09:00"), endAt: scheduleTime("09:20") },
+  ];
+  // Use two courts for the history but restrict both next matches to court 1.
+  locks[0]!.court = 2;
+  units[2]!.allowedCourts = [1];
+  units[3]!.allowedCourts = [1];
+  // 35 minutes / 15 = 2 rounds and 40 / 20 = 2 rounds (priority wins).
+  const tie = generateGlobalTournamentSchedule({ settings: { ...balancedSettings, courtCount: 2 }, units, locks });
+  expect(tie.assignments.find(row => row.unitId === "double-next")!.startAt).toBe(scheduleTime("10:00"));
+  // Now allow 45 minutes for singles: 3 rounds beats 2 double rounds.
+  locks[0] = { ...locks[0]!, startAt: scheduleTime("09:00"), endAt: scheduleTime("09:15") };
+  const result = generateGlobalTournamentSchedule({ settings: { ...balancedSettings, courtCount: 2 }, units, locks });
+  expect(result.complete).toBe(true);
+  expect(result.assignments.find(row => row.unitId === "single-next")!.startAt).toBe(scheduleTime("10:00"));
+});
+
+it("does not treat time spent playing another category as idle", () => {
+  const units = [
+    standard("prior", "A", ["p"], { durationMinutes: 20 }),
+    standard("busy", "B", ["p"], { durationMinutes: 40 }),
+    standard("next", "A", ["p"], { durationMinutes: 20, notBefore: "10:00" }),
+    standard("fresh", "C", ["q"], { durationMinutes: 20, notBefore: "10:00", priority: 10 }),
+  ];
+  const locks = [
+    {unitId: "prior",court:1,startAt:scheduleTime("09:00"),endAt:scheduleTime("09:20")},
+    {unitId: "busy",court:1,startAt:scheduleTime("09:20"),endAt:scheduleTime("10:00")},
+  ];
+  const result = generateGlobalTournamentSchedule({ settings: balancedSettings, units, locks });
+  expect(result.complete).toBe(true);
+  expect(result.assignments.find(row => row.unitId === "fresh")!.startAt).toBe(scheduleTime("10:00"));
+});
+
+it("allows consecutive games in small round robins and preserves explicit minimum recovery", () => {
+  const units = [
+    standard("a", "A", ["p", "q"], {durationMinutes:20}),
+    standard("b", "A", ["p", "r"], {durationMinutes:20}),
+    standard("c", "A", ["q", "r"], {durationMinutes:20}),
+  ];
+  const result = generateGlobalTournamentSchedule({ settings: balancedSettings, units });
+  expect(result.complete).toBe(true);
+  expect(result.assignments[1]!.startAt).toBe(result.assignments[0]!.endAt);
+  expect(result.assignments[2]!.startAt).toBe(result.assignments[1]!.endAt);
+  const minimum = generateGlobalTournamentSchedule({ settings: {...balancedSettings, minimumRestMinutes:5}, units });
+  expect(minimum.complete).toBe(true);
+  expect(minimum.assignments[1]!.startAt - minimum.assignments[0]!.endAt).toBeGreaterThanOrEqual(5*60_000);
+  expect(minimum.assignments[2]!.startAt - minimum.assignments[1]!.endAt).toBeGreaterThanOrEqual(5*60_000);
+});
+
+it("uses canonical wait keys rather than counting entry aliases as idle players", () => {
+  const units = [
+    standard("prior", "A", ["p", "alias-a"], { durationMinutes: 20, waitParticipantKeys: ["p"] }),
+    standard("busy", "B", ["p", "alias-b"], { durationMinutes: 40, waitParticipantKeys: ["p"] }),
+    standard("next", "A", ["p", "alias-a"], { durationMinutes: 20, waitParticipantKeys: ["p"], notBefore: "10:00" }),
+    standard("fresh", "C", ["q"], { durationMinutes: 20, notBefore: "10:00", priority: 10 }),
+  ];
+  const locks = [
+    {unitId:"prior",court:1,startAt:scheduleTime("09:00"),endAt:scheduleTime("09:20")},
+    {unitId:"busy",court:1,startAt:scheduleTime("09:20"),endAt:scheduleTime("10:00")},
+  ];
+  const input = {settings:balancedSettings, units, locks};
+  const result = generateGlobalTournamentSchedule(input);
+  expect(result.complete).toBe(true);
+  expect(result.assignments.find(row => row.unitId === "fresh")!.startAt).toBe(scheduleTime("10:00"));
+  expect(generateGlobalTournamentSchedule(input)).toEqual(result);
+});
+
+it("does not outrank hard windows, closed courts and playoff dependencies", () => {
+  const units = [
+    standard("prior", "A", ["p"], { durationMinutes: 20 }),
+    standard("aged", "A", ["p"], { durationMinutes: 20, notBefore: "10:00", allowedCourts: [1] }),
+    standard("fresh", "B", ["q"], { durationMinutes: 20, notBefore: "10:00", allowedCourts: [2] }),
+    standard("final", "A", [], { durationMinutes: 20, stage:"final", dependencyIds:["aged"], dependencyRestMinutes:5 }),
+  ];
+  const result = generateGlobalTournamentSchedule({
+    settings:{...balancedSettings,courtCount:2,dailyEnd:"11:30"},units,
+    locks:[{unitId:"prior",court:1,startAt:scheduleTime("09:00"),endAt:scheduleTime("09:20")}],
+    closedCourts:[{court:1,startAt:scheduleTime("10:00"),endAt:scheduleTime("10:20")}],
+  });
+  expect(result.complete).toBe(true);
+  expect(result.assignments.find(row=>row.unitId==="fresh")!.startAt).toBe(scheduleTime("10:00"));
+  expect(result.assignments.find(row=>row.unitId==="aged")!.startAt).toBe(scheduleTime("10:20"));
+  expect(result.assignments.find(row=>row.unitId==="final")!.startAt).toBeGreaterThanOrEqual(scheduleTime("10:45"));
+});
