@@ -36,3 +36,50 @@
 .organizer-day-score-fields { display:flex; flex-wrap:wrap; gap:12px; }
 .organizer-day-score-fields label { display:flex; flex-wrap:wrap; align-items:center; gap:5px; font-size:12px; }
 .organizer-day-score-fields input { width:66px; padding:6px; }
+
+/* Organizer-only result desk; no change to the admin Tournament Day. */
+.organizer-day-publish-actions { display:block; }
+.organizer-day-publish-main { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+.organizer-day-publish-main p { margin:.35rem 0; }
+.organizer-day-primary,.organizer-desk-save { min-height:48px; font-weight:700; }
+.organizer-day-backup { margin-top:12px; }
+.organizer-day-backup summary,.organizer-day-stack details summary { cursor:pointer; padding:10px 0; }
+.organizer-day-backup > div { display:flex; flex-wrap:wrap; gap:8px; }
+.organizer-desk-time { font-size:1.12rem; font-weight:700; }
+.organizer-desk-cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr)); gap:12px; align-items:start; }
+.organizer-desk-cell { min-width:0; }
+.organizer-desk-cell .organizer-day-result-form { min-width:0; padding:14px; align-items:stretch; border:1px solid var(--border,#d6dce6); }
+.organizer-desk-match-header { overflow-wrap:anywhere; }
+.organizer-desk-match-header > div { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.organizer-day-score-fields { display:grid; gap:8px; width:100%; }
+.organizer-score-sides,.organizer-score-set > div { display:grid; grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr); gap:6px; text-align:center; align-items:center; }
+.organizer-score-sides strong { overflow-wrap:anywhere; font-size:14px; }
+.organizer-score-set small { display:block; text-align:center; }
+.organizer-score-set input { width:100%; min-width:0; box-sizing:border-box; min-height:56px; font-size:24px; line-height:1.2; text-align:center; font-weight:700; padding:6px; }
+.organizer-desk-error { color:#b91c1c; font-weight:600; overflow-wrap:anywhere; }
+@media(max-width:600px) { .organizer-day-primary { width:100%; } .organizer-desk-cards { grid-template-columns:minmax(0,1fr); } }
+.organizer-desk-lineup { min-width:0; padding:0; margin:0; border:0; }
+.organizer-desk-conflict { border:2px solid #b45309; }
+
+/* Higher specificity than the shared console inputs; keep this scoped to Day. */
+.huau-console-v3 .dashboard.organizer-operating { padding-top:18px; }
+.huau-console-v3 .dashboard.organizer-operating > .section-back { margin:0 0 8px; }
+.huau-console-v3 .dashboard.organizer-operating > .organizer-heading { padding-bottom:10px; margin-bottom:10px; gap:8px; }
+.huau-console-v3 .dashboard.organizer-operating > .organizer-heading h1 { font-size:clamp(1.45rem,3.5vw,2.1rem); margin:4px 0; }
+.huau-console-v3 .dashboard.organizer-operating > .organizer-heading p { margin:0; font-size:12px; }
+.huau-console-v3 .dashboard.organizer-operating > .admin-module-strip { margin:6px 0 12px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day { gap:9px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day h2 { margin:3px 0; font-size:1.15rem; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day-publish-actions.panel { padding:12px; margin:0; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day-publish-main { gap:6px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day-publish-main p { margin:2px 0; font-size:12px; line-height:1.4; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day-backup { margin-top:3px; font-size:13px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day-backup summary { padding:5px 0; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-day-stack { gap:8px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-desk-help h3 { margin:5px 0; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-desk-help p { margin:0 0 4px; font-size:13px; line-height:1.4; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-desk-wave { padding:12px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-desk-wave h3 { margin:0 0 4px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-desk-time { margin:0 0 8px; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-score-set input[type="number"] { height:56px; min-height:56px; font-size:24px!important; line-height:1.2; }
+.huau-console-v3 .dashboard.organizer-operating :is(.organizer-day-primary,.organizer-desk-save) { min-height:48px; }

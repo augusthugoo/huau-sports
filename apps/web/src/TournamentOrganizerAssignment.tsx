@@ -79,8 +79,8 @@ export function TournamentOrganizerAssignment({ tournamentId, locale }: { tourna
     if (!assignment || assignment.status !== "active") return;
     const enabled = assignment.dayEnabled !== 1;
     if (!window.confirm(tr(locale,
-      enabled ? "¿Habilitar el permiso de jornada? La interfaz de resultados se conectará en el siguiente lote." : "¿Deshabilitar el permiso de jornada?",
-      enabled ? "Enable day permissions? The results interface will be connected in the next lot." : "Disable day permissions?"))) return;
+      enabled ? "¿Habilitar la consulta deportiva y carga de resultados de este torneo?" : "¿Deshabilitar el permiso de jornada?",
+      enabled ? "Enable sporting views and result entry for this tournament?" : "Disable day permissions?"))) return;
     setBusy(true); setError(""); setNotice("");
     try {
       await request(`${endpoint}/day`, { method: "PATCH", body: JSON.stringify({ enabled }) });

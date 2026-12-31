@@ -1,5 +1,4 @@
 import { TournamentDayPrint } from "./TournamentDayPrint";
-import { printMatchCode, standardPrintKey, teamPrintKey } from "./TournamentDayPrintModel";
 import { AdminActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
@@ -10,7 +9,8 @@ import type { Locale } from "./i18n";
 import type { TournamentDaySnapshot } from "./TournamentDayEngine";
 import { cloneDay } from "./TournamentDayEngine";
 import { applyOrganizerResultOperations, organizerResultKey, type OrganizerResultOperation } from "./TournamentOrganizerDayOps";
-import { IntegralResultsPanel } from "./TournamentDayIntegralPanels";
+import { buildOrganizerDeskRows, deskTime, organizerDeskWaves, organizerPublicationKeys, organizerRecoveryMode, searchOrganizerDesk, type OrganizerDeskRow } from "./OrganizerResultDesk";
+import { noticeContent } from "./ActionNoticeModel";
 import "./TournamentDayIntegral.css";
 import { initializeReformSnapshot, type TournamentDayReformSnapshot } from "./TournamentDayReformEngine";
 import { loadTournamentDaySession, saveTournamentDaySession, type TournamentDaySession } from "./TournamentDayStorage";
@@ -20,7 +20,7 @@ import "./TournamentDayEpic.css";
 import "./TournamentOrganizerDay.css";
 
 type Tab = "participants" | "groups" | "schedule" | "results";
-type OrganizerSession = TournamentDaySession<TournamentDaySnapshot> & { baseSnapshot?: TournamentDaySnapshot; pendingOps?: OrganizerResultOperation[] };
+type OrganizerSession = TournamentDaySession<TournamentDaySnapshot> & { baseSnapshot?: TournamentDaySnapshot; pendingOps?: OrganizerResultOperation[]; pendingPublicKeys?: string[] };
 type PublishResponse = { ok: true; revision: number; publishedAt: number };
 type DayState = { ok: true; userId: string; publishedRevision: number; hasPublishedSnapshot: boolean; publishedAt: number | null };
 type DayBootstrap = { ok: true; snapshot: TournamentDaySnapshot; publishedRevision: number; finalizedAt: number | null; syncStatus: "idle" | "syncing" | "synced" | "failed"; syncError: string | null };
@@ -41,13 +41,14 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 /** Scoped organizer console; each result is local until an explicit publish. */
 export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Locale; tournamentId: string }) {
   const tvOnly = new URLSearchParams(window.location.search).get("view") === "tv";
-  const [tab, setTab] = useState<Tab>("participants");
+  const [tab, setTab] = useState<Tab>("results");
   const [session, setSession] = useState<OrganizerSession | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [empty, setEmpty] = useState(false);
+  const [conflict,setConflict]=useState(false);
   const [mode, setMode] = useState<"grid" | "list">("grid");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -55,7 +56,7 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
 
   useEffect(() => {
     let active = true;
-    setBusy(true); setError(""); setEmpty(false); setSession(null);
+    setBusy(true); setError(""); setNotice(""); setEmpty(false); setConflict(false); setSession(null);
     const run = async () => {
       // Recheck scoped permission before reading cached data. Revoked assignments fail closed.
       const prefix = `/api/organizer/tournaments/${encodeURIComponent(tournamentId)}`;
@@ -65,11 +66,12 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
       const storageKey = `organizer:${state.userId}:${tournamentId}`;
       const cached = await loadTournamentDaySession<TournamentDaySnapshot>(storageKey);
       if (!active) return;
-      if (cached && cached.publishedRevision === state.publishedRevision) {
+      const recoveryMode=organizerRecoveryMode(cached,state.publishedRevision);
+      if(cached && recoveryMode!=="remote"){
         setSession(cached as OrganizerSession);
+        if(recoveryMode==="conflict")setConflict(true);
         return;
       }
-      if (cached?.dirty) throw new Error("ORGANIZER_DAY_REMOTE_REVISION_CHANGED");
       const remote = await api<DayBootstrap>(`${prefix}/day-bootstrap`);
       if (!active) return;
       const next: OrganizerSession = {
@@ -88,7 +90,7 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
         pendingOps: [],
       };
       await saveTournamentDaySession(next);
-      if (active) setSession(next);
+      if (active) {setSession(next);if(cached)setNotice(tr(locale,"Último respaldo recuperado automáticamente; no había cambios locales pendientes.","Latest backup recovered automatically; there were no pending local changes."));}
     };
     void run().catch((e: unknown) => {
       if (active) setError(e instanceof Error ? e.message : "ORGANIZER_DAY_LOAD_FAILED");
@@ -120,7 +122,7 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
   }, [session?.storageKey, session?.updatedAt]);
 
   const submitResult = async (op: OrganizerResultOperation) => {
-    if (!session || busyRef.current) return;
+    if (!session || busyRef.current || conflict) return;
     busyRef.current = true; setBusy(true); setError(""); setNotice("");
     try {
       const ops = [...(session.pendingOps ?? [])];
@@ -133,7 +135,7 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
         : applyOrganizerResultOperations(session.snapshot, [op]);
       await persist({ ...session, snapshot: nextSnapshot, pendingOps: ops,
         baseSnapshot: session.baseSnapshot ?? cloneDay(session.snapshot), dirty: true, updatedAt: Date.now() });
-      setNotice(tr(locale, "Resultado guardado en esta computadora. Falta publicar checkpoint.", "Result saved locally. Checkpoint still needs publishing."));
+      setNotice(tr(locale, "Resultado guardado en esta computadora. Publicá los resultados cuando termines.", "Result saved locally. Publish results when ready."));
     } catch (cause) { setError(cause instanceof Error ? cause.message : "ORGANIZER_DAY_RESULT_FAILED"); }
     finally { busyRef.current = false; setBusy(false); }
   };
@@ -147,42 +149,48 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
     const remote = await api<DayBootstrap>(`${prefix}/day-bootstrap`);
     if (remote.publishedRevision !== result.revision) throw new Error("ORGANIZER_DAY_POST_PUBLISH_REVISION_CHANGED");
     const next: OrganizerSession = { ...current, snapshot: remote.snapshot, baseSnapshot: remote.snapshot,
-      pendingOps: [], dirty: false, updatedAt: Date.now(), publishedRevision: result.revision,
+      pendingOps: [], pendingPublicKeys: organizerPublicationKeys(current.pendingPublicKeys, (current.pendingOps ?? []).map(organizerResultKey)), dirty: false, updatedAt: Date.now(), publishedRevision: result.revision,
       finalizedAt: remote.finalizedAt, syncStatus: remote.syncStatus, syncError: remote.syncError };
     await persist(next);
     return { revision: result.revision, next };
   };
   const publish = async (withPublic: boolean) => {
-    if (!session || busyRef.current) return;
+    if (!session || busyRef.current || conflict) return;
     busyRef.current = true; setBusy(true); setError(""); setNotice("");
     try {
       const published = await checkpoint(session);
       if (withPublic) {
         await api(`${prefix}/day-public`, { method: "PUT", body: JSON.stringify({ basePublishedRevision: published.revision }) });
+        await persist({ ...published.next, pendingPublicKeys: [], updatedAt: Date.now() });
       }
       setNotice(withPublic
-        ? tr(locale,"Checkpoint respaldado y resultados publicados en la web.","Checkpoint backed up and public results published.")
-        : tr(locale,"Checkpoint publicado y disponible para recuperar desde otra computadora.","Checkpoint published and recoverable from another computer."));
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "ORGANIZER_DAY_PUBLISH_FAILED"); }
+        ? tr(locale,"Resultados publicados en la web y respaldo guardado.","Public results published and backup saved.")
+        : tr(locale,"Respaldo guardado. Esta acción no publica resultados en la web.","Backup saved. This action does not publish results to the public page."));
+    } catch (cause) { const code=cause instanceof Error?cause.message:"ORGANIZER_DAY_PUBLISH_FAILED"; setError(code);
+      if(["TOURNAMENT_DAY_PUBLISH_CONFLICT","ORGANIZER_DAY_POST_PUBLISH_REVISION_CHANGED"].includes(code))setConflict(true);
+    }
     finally { setBusy(false); busyRef.current = false; }
   };
   const recover = async () => {
-    if (!window.confirm(tr(locale,"Se descartarán los resultados LOCALES no publicados para cargar el último checkpoint. ¿Continuar?","Discard unpublished LOCAL results and load the latest checkpoint?"))) return;
-    setBusy(true); setError("");
+    if (busyRef.current) return;
+    if (!window.confirm(tr(locale,"Se descartarán los resultados LOCALES sin respaldo para cargar el último respaldo. ¿Continuar?","Discard LOCAL results not backed up and load the latest backup?"))) return;
+    busyRef.current=true; setBusy(true); setError(""); setNotice("");
     try {
       const state = await api<DayState>(`${prefix}/day-state`);
       const remote = await api<DayBootstrap>(`${prefix}/day-bootstrap`);
       const next: OrganizerSession = { schemaVersion: 1, storageKey: `organizer:${state.userId}:${tournamentId}`,
         tournamentId, source: "organizer", dirty: false, updatedAt: Date.now(), publishedRevision: remote.publishedRevision,
         finalizedAt: remote.finalizedAt, syncStatus: remote.syncStatus, syncError: remote.syncError,
-        snapshot: remote.snapshot, baseSnapshot: remote.snapshot, pendingOps: [] };
+        snapshot: remote.snapshot, baseSnapshot: remote.snapshot, pendingOps: [], pendingPublicKeys: session && session.publishedRevision===remote.publishedRevision ? session.pendingPublicKeys ?? [] : [] };
       await persist(next);
-      setNotice(tr(locale,"Último checkpoint recuperado.","Latest checkpoint recovered."));
+      setConflict(false); setNotice(tr(locale,"Último respaldo recuperado.","Latest backup recovered."));
     } catch (cause) { setError(cause instanceof Error ? cause.message : "ORGANIZER_DAY_RECOVER_FAILED"); }
-    finally { setBusy(false); }
+    finally { busyRef.current=false; setBusy(false); }
   };
 
   const snapshot = useMemo(() => session ? initializeReformSnapshot(structuredClone(session.snapshot) as TournamentDayReformSnapshot) : null, [session]);
+  const resultDeskRows = useMemo(() => snapshot ? buildOrganizerDeskRows(snapshot) : [], [snapshot]);
+  const pendingPublicationCount = organizerPublicationKeys(session?.pendingPublicKeys,(session?.pendingOps??[]).map(organizerResultKey)).length;
   const categories = rows(snapshot?.workspace.core.categories);
   const standardEntries = rows(snapshot?.workspace.standard.entries);
   const standardMatches = rows(snapshot?.workspace.standard.matches);
@@ -198,24 +206,32 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
   }, [snapshot]);
 
   if (busy && !session) return <section className="panel"><p>{tr(locale,"Comprobando acceso y recuperando jornada local…","Checking access and recovering local event…")}</p></section>;
-  if (error && !session) return <section className="panel"><p role="alert" className="h3-error">{error === "FORBIDDEN" ? tr(locale,"No tenés permiso para operar esta jornada.","You don't have day permissions for this event.") : error}</p><p className="muted">{tr(locale,"No se muestra una copia local sin verificar el permiso de esta cuenta.","Cached data is not displayed without verifying this account's permission.")}</p><button className="ghost" onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Reintentar","Retry")}</button>{error==="ORGANIZER_DAY_REMOTE_REVISION_CHANGED" && <button className="light" onClick={() => void recover()}>{tr(locale,"Descartar cambios locales y recuperar checkpoint nuevo","Discard local changes and recover new checkpoint")}</button>}</section>;
-  if (empty) return <section className="panel"><h3>{tr(locale,"Aún no hay checkpoint","No checkpoint published yet")}</h3><p>{tr(locale,"El administrador debe publicar el primer checkpoint desde Tournament Day para habilitar la consulta deportiva local.","An administrator must publish the first Tournament Day checkpoint to enable local sporting views.")}</p><button className="ghost" onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Volver a comprobar","Check again")}</button></section>;
+  if (error && !session) return <section className="panel"><p role="alert" className="h3-error">{error === "FORBIDDEN" ? tr(locale,"No tenés permiso para operar esta jornada.","You don't have day permissions for this event.") : noticeContent(locale,"error",error).detail}</p><p className="muted">{tr(locale,"No se muestra una copia local sin verificar el permiso de esta cuenta.","Cached data is not displayed without verifying this account's permission.")}</p><button className="ghost" onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Reintentar","Retry")}</button>{error==="ORGANIZER_DAY_REMOTE_REVISION_CHANGED" && <button className="light" onClick={() => void recover()}>{tr(locale,"Descartar cambios locales y recuperar checkpoint nuevo","Discard local changes and recover new checkpoint")}</button>}</section>;
+  if (empty) return <section className="panel"><h3>{tr(locale,"Aún no hay respaldo","No backup published yet")}</h3><p>{tr(locale,"El administrador debe guardar el primer respaldo desde Día de torneo para habilitar la operación.","An administrator must publish the first Tournament Day checkpoint to enable local sporting views.")}</p><button className="ghost" onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Volver a comprobar","Check again")}</button></section>;
   if (!snapshot || !session) return <section className="panel">{tr(locale,"Sin datos de jornada.","No event data.")}</section>;
 
+  if (tvOnly && conflict) return <section className="panel" role="alert">{tr(locale,"La copia local no coincide con el respaldo actual. Consultá al operador antes de mostrar esta TV.","The local copy does not match the current backup. Check with the operator before displaying this TV.")}</section>;
   if (tvOnly) return <EpicTournamentDayTV snapshot={snapshot} locale={locale} />;
 
   const openTv = () => { const url = new URL(window.location.href); url.searchParams.set("view", "tv"); window.open(url.toString(), "_blank", "noopener,noreferrer"); };
   return <section className="organizer-day">
     <header className="organizer-day-header">
-      <div><div className="eyebrow">TOURNAMENT DAY · LOCAL FIRST</div><h2>{tr(locale,"Operación deportiva","Sport operations")}</h2><p className="muted">{tr(locale,"Resultados locales, publicación manual y estructura solo lectura.","Local results, manual publishing and read-only structure.")}</p></div>
-      <div className="organizer-day-header-actions"><span className="pill">{tr(locale,"Local · revisión","Local · revision")} {session.publishedRevision}</span><button className="ghost small" type="button" onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Buscar checkpoint nuevo","Check for updates")}</button><button className="light small" type="button" onClick={openTv}>{tr(locale,"Abrir TV","Open TV")}</button></div>
+      <div><div className="eyebrow">TOURNAMENT DAY · LOCAL FIRST</div><h2>{tr(locale,"Operación deportiva","Sport operations")}</h2></div>
+      <div className="organizer-day-header-actions"><span className="pill">{tr(locale,"Local · revisión","Local · revision")} {session.publishedRevision}</span><button className="light small" type="button" onClick={openTv}>{tr(locale,"Abrir TV","Open TV")}</button></div>
     </header>
-      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice}/>
-    <div className="organizer-day-publish-actions">
-      <span className="pill">{session.dirty ? tr(locale,"Cambios locales sin publicar","Local changes unpublished") : tr(locale,"Sin resultados locales pendientes","No pending local results")}</span>
-      <button className="light small" disabled={busy} onClick={() => void publish(false)}>{tr(locale,"Publicar checkpoint","Publish checkpoint")}</button>
-      <button className="light small" disabled={busy} onClick={() => void publish(true)}>{tr(locale,"Publicar resultados en la web","Publish public results")}</button>
-      <button className="ghost small" disabled={busy} onClick={() => void recover()}>{tr(locale,"Recuperar último checkpoint","Recover last checkpoint")}</button>
+      <AdminActionNotice locale={locale} busy={Boolean(busy)} error={error} notice={notice} onDismiss={()=>{setError("");setNotice("");}}/>
+    {conflict&&<div className="panel organizer-desk-conflict" role="alert"><strong>{tr(locale,"Hay un respaldo más reciente","A newer backup exists")}</strong><p>{tr(locale,"Los marcadores locales guardados siguen visibles, pero no se pueden editar ni publicar. Anotá tus resultados pendientes antes de recuperar el respaldo más nuevo. Si no hay cambios locales pendientes, Buscar respaldo nuevo lo recupera sin perder datos.","Saved local scores remain visible, but cannot be edited or published. Write down pending results before recovering the newer backup. If no local changes are pending, Check for updates retrieves the new backup without data loss.")}</p><button type="button" className="ghost" disabled={busy} onClick={()=>setRefreshIndex(n=>n+1)}>{tr(locale,"Buscar respaldo nuevo","Check for updates")}</button> <button type="button" className="ghost" disabled={busy} onClick={()=>void recover()}>{tr(locale,"Recuperar respaldo","Recover backup")}</button></div>}
+    <div className="organizer-day-publish-actions panel">
+      <div className="organizer-day-publish-main">
+        <div><strong role="status">{pendingPublicationCount} {tr(locale,"resultado(s) de este dispositivo por publicar","result(s) from this device to publish")}</strong>
+          <p className="muted">{tr(locale,"Publicar también guarda un respaldo. Si solo guardaste un respaldo, la web aún puede estar desactualizada.","Publishing also saves a backup. If you only saved a backup, the public page may still be out of date.")}</p></div>
+        <button className="light organizer-day-primary" disabled={busy||conflict} onClick={() => void publish(true)}>{tr(locale,"Publicar resultados en la web","Publish public results")}</button>
+      </div>
+      <details className="organizer-day-backup"><summary>{tr(locale,"Respaldo y recuperación","Backup and recovery")}</summary><div>
+        <button className="ghost small" disabled={busy||conflict} onClick={() => void publish(false)}>{tr(locale,"Guardar respaldo sin publicar","Save backup only")}</button>
+        <button className="ghost small" disabled={busy} onClick={() => void recover()}>{tr(locale,"Recuperar respaldo (descarta cambios locales)","Recover backup (discards local changes)")}</button>
+        <button className="ghost small" disabled={busy} onClick={() => setRefreshIndex((n)=>n+1)}>{tr(locale,"Buscar respaldo nuevo","Check for updates")}</button>
+      </div></details>
     </div>
     <div className="admin-module-strip" role="tablist" aria-label={tr(locale,"Vistas deportivas","Sport views")}>
       {(["participants","groups","schedule","results"] as const).map((key) => <button key={key} type="button" role="tab" aria-selected={tab===key} className={tab===key?"active":""} onClick={() => setTab(key)}>{key==="participants"?tr(locale,"Participantes","Participants"):key==="groups"?tr(locale,"Grupos y cuadros","Groups & brackets"):key==="schedule"?tr(locale,"Cronograma","Schedule"):tr(locale,"Resultados","Results")}</button>)}
@@ -241,38 +257,68 @@ export function TournamentOrganizerDay({ locale, tournamentId }: { locale: Local
       </article>; })}
     </div>}
     {tab === "results" && <div className="organizer-day-stack">
-      <article className="panel"><h3>{tr(locale,"Carga local de resultados","Local result entry")}</h3><p className="muted">{tr(locale,"Los marcadores se guardan en este navegador. Para compartirlos, publicá checkpoint; para mostrarlos a jugadores, publicá resultados.","Scores stay in this browser. Publish checkpoint to share them; publish results to update the public page.")}</p></article>
-      <IntegralResultsPanel locale={locale} snapshot={snapshot}
-        renderStandard={(match) => <OrganizerStandardForm key={text(match.matchId ?? match.encounterId)} match={match} locale={locale} disabled={busy} onSave={submitResult} />}
-        renderTeamRubber={(category, encounter, match) => <OrganizerTeamForm key={text(match.id)} category={category} encounter={encounter} match={match} locale={locale} disabled={busy} onSave={submitResult} />}
-      />
+      <article className="organizer-desk-help"><h3>{tr(locale,"Mesa de control","Results desk")}</h3><p className="muted">{tr(locale,"Guardá cada partido antes de cambiar de vista o buscar. Publicá cuando quieras compartir los resultados. Para un WO, consultá al administrador; no cargues un marcador ficticio.","Save each match before changing view or searching. Publish when you want to share results. For a walkover, contact the administrator; never enter a fictional score.")}</p></article>
+      <OrganizerResultsDesk locale={locale} rows={resultDeskRows} disabled={busy||conflict} onSave={submitResult}/>
+
     </div>}
-    <p className="muted organizer-day-footer">{tr(locale,"Checkpoint compartido","Shared checkpoint")}: {session.publishedRevision} · {tr(locale,"Guardado en este navegador","Saved in this browser")}: {new Date(session.updatedAt).toLocaleString(locale==="es"?"es-UY":"en-US")}. {tr(locale,"Los resultados se guardan localmente. La estructura no se puede editar.","Results are local until published. Structure cannot be edited.")}</p>
+    <p className="muted organizer-day-footer">{tr(locale,"Respaldo compartido","Shared backup")}: {session.publishedRevision} · {tr(locale,"Guardado en este navegador","Saved in this browser")}: {new Date(session.updatedAt).toLocaleString(locale==="es"?"es-UY":"en-US")}. {tr(locale,"Los resultados se guardan localmente. La estructura no se puede editar.","Results are local until published. Structure cannot be edited.")}</p>
   </section>;
 }
 
 function scoreInput(form: FormData, prefix: string, number: number): Array<{ scoreA: number; scoreB: number }> {
   const list: Array<{ scoreA: number; scoreB: number }> = [];
+  let blank=false;
   for (let i = 0; i < number; i++) {
     const a = String(form.get(`${prefix}-a-${i}`) ?? "");
     const b = String(form.get(`${prefix}-b-${i}`) ?? "");
-    if (a === "" && b === "") continue;
+    if (a === "" && b === "") { blank=true; continue; }
+    if (blank) throw new Error("RESULT_INCOMPLETE_SET");
     if (a === "" || b === "") throw new Error("RESULT_INCOMPLETE_SET");
     const scoreA = Number(a); const scoreB = Number(b);
-    if (!Number.isInteger(scoreA) || !Number.isInteger(scoreB) || scoreA < 0 || scoreB < 0 || scoreA === scoreB) throw new Error("RESULT_INVALID_SET");
+    if (!Number.isInteger(scoreA) || !Number.isInteger(scoreB) || scoreA < 0 || scoreB < 0 || scoreA > 999 || scoreB > 999 || scoreA === scoreB) throw new Error("RESULT_INVALID_SET");
     list.push({ scoreA, scoreB });
   }
   if (!list.length) throw new Error("RESULT_MISSING_SETS");
   return list;
 }
-function OrganizerScoreFields({ bestOf, sets, single }: { bestOf: number; sets?: any[]; single?: { scoreA: number | null; scoreB: number | null } }) {
+function OrganizerResultsDesk({locale,rows,disabled,onSave}:{locale:Locale;rows:OrganizerDeskRow[];disabled:boolean;onSave:(op:OrganizerResultOperation)=>Promise<void>}) {
+  const [query,setQuery]=useState("");
+  const [status,setStatus]=useState<"all"|"pending"|"finished">("all");
+  const [now,setNow]=useState(()=>Math.floor(Date.now()/1000));
+  useEffect(()=>{const timer=window.setInterval(()=>setNow(Math.floor(Date.now()/1000)),60000);return ()=>window.clearInterval(timer);},[]);
+  const {current,next,overdue,later,unscheduled,finished}=organizerDeskWaves(rows,now);
+  const filtered=searchOrganizerDesk(rows,query,status);
+  const renderRows=(items:OrganizerDeskRow[])=><div className="organizer-desk-cards">{items.map(row=><div key={row.key} className="organizer-desk-cell">
+    {row.kind==="standard"?<OrganizerStandardForm match={row.match} locale={locale} disabled={disabled} onSave={onSave} row={row}/>:<OrganizerTeamForm category={row.teamCategory} encounter={row.encounter} match={row.match} locale={locale} disabled={disabled} onSave={onSave} row={row}/>}
+  </div>)}</div>;
+  const wave=(title:string,value:typeof current)=><article className="panel organizer-desk-wave"><h3>{title}</h3>{value?<><p className="organizer-desk-time">{deskTime(value.start,locale)}</p>{renderRows(value.rows)}</>:<p className="muted">{tr(locale,"Sin turno.","No wave.")}</p>}</article>;
+  return <section className="organizer-day-stack">
+    <div className="organizer-day-tools">
+      <label>{tr(locale,"Buscar en todos los partidos","Search all matches")}<input type="search" placeholder={tr(locale,"Jugador, código, categoría, cancha…","Player, code, category, court…")} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+      <label>{tr(locale,"Estado","Status")}<select value={status} onChange={e=>setStatus(e.target.value as typeof status)}><option value="all">{tr(locale,"Todos","All")}</option><option value="pending">{tr(locale,"Pendientes","Pending")}</option><option value="finished">{tr(locale,"Terminados","Finished")}</option></select></label>
+      <span className="pill">{rows.length-finished.length} {tr(locale,"pendientes","pending")} · {finished.length} {tr(locale,"terminados","finished")}</span>
+    </div>
+    {query.trim()||status!=="all"?<article className="panel organizer-desk-wave"><h3>{filtered.length} {tr(locale,"partido(s) encontrados","matches found")}</h3>{filtered.length?renderRows(filtered):<p className="muted">{tr(locale,"Sin coincidencias.","No matches found.")}</p>}</article>:<>
+      {wave(tr(locale,"Turno actual","Current wave"),current)}
+      {!!overdue.length&&<article className="panel"><h3>{tr(locale,"Atrasados · revisar","Overdue · review")}</h3>{overdue.map(w=><details key={w.start} open><summary>{deskTime(w.start,locale)} · {w.rows.length}</summary>{renderRows(w.rows)}</details>)}</article>}
+      {wave(tr(locale,"Siguiente turno","Next wave"),next)}
+      {!!later.length&&<article className="panel"><h3>{tr(locale,"Después","Later")}</h3>{later.map(w=><details key={w.start}><summary>{deskTime(w.start,locale)} · {w.rows.length}</summary>{renderRows(w.rows)}</details>)}</article>}
+      <details className="panel" open={!current && !next}><summary>{tr(locale,"Sin programar","Unscheduled")} · {unscheduled.length}</summary>{renderRows(unscheduled)}</details>
+      <details className="panel"><summary>{tr(locale,"Terminados","Finished")} · {finished.length}</summary>{renderRows(finished)}</details>
+    </>}
+  </section>;
+}
+function OrganizerScoreFields({ bestOf, sets, single, locale, sideA, sideB, disabled }: { bestOf: number; sets?: any[]; single?: { scoreA: number | null; scoreB: number | null }; locale:Locale; sideA:string; sideB:string; disabled:boolean }) {
   const count = bestOf === 3 ? 3 : 1;
-  return <div className="organizer-day-score-fields">{Array.from({length: count}, (_,i) => {
+  return <div className="organizer-day-score-fields"><div className="organizer-score-sides"><strong>{sideA}</strong><span>vs</span><strong>{sideB}</strong></div>{Array.from({length: count}, (_,i) => {
     const set = sets?.[i] ?? (i===0 && single ? single : null);
-    return <label key={i}>Set {i+1}<input aria-label={`A ${i+1}`} name={`score-a-${i}`} type="number" min="0" max="999" defaultValue={set?.scoreA ?? ""} /><span>—</span><input aria-label={`B ${i+1}`} name={`score-b-${i}`} type="number" min="0" max="999" defaultValue={set?.scoreB ?? ""} /></label>;
+    return <div className="organizer-score-set" key={i}><small>{count===1?tr(locale,"Marcador","Score"):`Set ${i+1}`}</small><div><input aria-label={`${sideA} · set ${i+1}`} name={`score-a-${i}`} type="number" disabled={disabled} inputMode="numeric" min="0" max="999" step="1" defaultValue={set?.scoreA ?? ""} /><span>—</span><input aria-label={`${sideB} · set ${i+1}`} name={`score-b-${i}`} type="number" disabled={disabled} inputMode="numeric" min="0" max="999" step="1" defaultValue={set?.scoreB ?? ""} /></div></div>;
   })}</div>;
 }
-function OrganizerStandardForm({ match, locale, disabled, onSave }: { match: any; locale: Locale; disabled: boolean; onSave: (op: OrganizerResultOperation) => Promise<void> }) {
+function DeskMatchHeader({row,locale}:{row:OrganizerDeskRow;locale:Locale}){
+  return <div className="organizer-desk-match-header"><div><strong>{row.court||tr(locale,"Sin cancha","Unassigned court")}</strong><span className="pill">{row.finished?tr(locale,"Terminado","Finished"):tr(locale,"Pendiente","Pending")}</span></div><small>{deskTime(row.start,locale)} · {row.code}</small><small>{row.category} · {text(row.match.groupName??row.match.roundLabel??row.encounter?.roundLabel??row.match.stage)}{row.kind==="team"?` · ${text(row.match.rubberKey)}`:""}</small></div>;
+}
+function OrganizerStandardForm({ match, locale, disabled, onSave,row }: { match: any; locale: Locale; disabled: boolean; row:OrganizerDeskRow; onSave: (op: OrganizerResultOperation) => Promise<void> }) {
   const [error, setError] = useState("");
   const bestOf = Number(match.bestOf) === 3 ? 3 : 1;
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -281,32 +327,34 @@ function OrganizerStandardForm({ match, locale, disabled, onSave }: { match: any
       const sets = scoreInput(new FormData(event.currentTarget),"score",bestOf);
       const result = bestOf === 3 ? { sets } : sets.length === 1 ? { scoreA: sets[0]!.scoreA, scoreB: sets[0]!.scoreB } : null;
       if (!result) throw new Error("RESULT_INVALID_SET");
+      if (row.finished && !window.confirm(tr(locale,"¿Confirmás corregir este resultado ya terminado?","Confirm correction of this finished result?"))) return;
       void onSave({ kind:"standard", categoryId: String(match.categoryId), encounterId: String(match.encounterId), result });
     } catch (e) { setError(e instanceof Error ? e.message : "RESULT_INVALID_SET"); }
   };
   return <form className="panel organizer-day-result-form" onSubmit={save}>
-    <div><small>{printMatchCode(standardPrintKey(match.categoryId,match.encounterId))} · {text(match.categoryName)} · {text(match.roundLabel ?? match.stage)} · {text(match.courtLabel)} · {match.scheduleStart ? hour(num(match.scheduleStart),locale) : "—"}</small><strong>{text(match.sideA)} <em>vs</em> {text(match.sideB)}</strong></div>
-    <OrganizerScoreFields key={`${text(match.encounterId)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} {...(bestOf === 3 ? { sets: rows(match.sets) } : { single: { scoreA: match.scoreA ?? null, scoreB: match.scoreB ?? null } })}/>
-    <AdminActionNotice locale={locale} busy={Boolean(false)} error={error} notice={""}/>
-    <button disabled={disabled} className="light small">{match.status==="finished"?tr(locale,"Corregir local","Correct locally"):tr(locale,"Guardar local","Save locally")}</button>
+    <DeskMatchHeader row={row} locale={locale}/>
+    <OrganizerScoreFields key={`${text(match.encounterId)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} locale={locale} sideA={text(match.sideA)} sideB={text(match.sideB)} disabled={disabled} {...(bestOf === 3 ? { sets: rows(match.sets) } : { single: { scoreA: match.scoreA ?? null, scoreB: match.scoreB ?? null } })}/>
+    {error&&<p className="organizer-desk-error" role="alert">{noticeContent(locale,"error",error).detail}</p>}
+    <button disabled={disabled} className="light organizer-desk-save">{row.finished?tr(locale,"Confirmar corrección","Confirm correction"):tr(locale,"Guardar resultado","Save result")}</button>
   </form>;
 }
-function OrganizerTeamForm({ category, encounter, match, locale, disabled, onSave }: { category:any; encounter:any; match:any; locale:Locale; disabled:boolean; onSave:(op:OrganizerResultOperation)=>Promise<void> }) {
+function OrganizerTeamForm({ category, encounter, match, locale, disabled, onSave,row }: { category:any; encounter:any; match:any; locale:Locale; disabled:boolean; row:OrganizerDeskRow; onSave:(op:OrganizerResultOperation)=>Promise<void> }) {
   const [error,setError]=useState("");
   const bestOf=Number(match.bestOf)===3?3:1;
   const ready = Boolean(encounter.entryAId && encounter.entryBId) && !["pending","skipped","bye"].includes(text(match.status));
   const save=(event:FormEvent<HTMLFormElement>)=>{
     event.preventDefault();setError("");
     try { const sets=scoreInput(new FormData(event.currentTarget),"score",bestOf);
+      if(row.finished&&!window.confirm(tr(locale,"¿Confirmás corregir este resultado ya terminado?","Confirm correction of this finished result?")))return;
       void onSave({kind:"team",categoryId:text(category.id),encounterId:text(encounter.id),matchId:text(match.id),sets,...teamResultParticipantsFromForm(new FormData(event.currentTarget))});
     } catch(e){setError(e instanceof Error?e.message:"RESULT_INVALID_SET");}
   };
   return <form className="panel organizer-day-result-form" onSubmit={save}>
-    <div><small>{printMatchCode(teamPrintKey(category.id,encounter.id,match.id))} · {text(category.name)} · {text(encounter.roundLabel ?? encounter.stage)} · {text(match.rubberKey)}</small><strong>{text(encounter.sideA)} <em>vs</em> {text(encounter.sideB)}</strong></div>
-    <TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match}/>
-    <OrganizerScoreFields key={`${text(match.id)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} sets={rows(match.sets)}/>
-    <AdminActionNotice locale={locale} busy={Boolean(false)} error={error} notice={""}/>
-    <button disabled={disabled || !ready} className="light small">{match.resultStatus?tr(locale,"Corregir local","Correct locally"):tr(locale,"Guardar local","Save locally")}</button>
+    <DeskMatchHeader row={row} locale={locale}/>
+    <fieldset disabled={disabled || !ready} className="organizer-desk-lineup"><TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match}/></fieldset>
+    <OrganizerScoreFields key={`${text(match.id)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} locale={locale} sideA={text(encounter.sideA)} sideB={text(encounter.sideB)} disabled={disabled || !ready} sets={rows(match.sets)}/>
+    {error&&<p className="organizer-desk-error" role="alert">{noticeContent(locale,"error",error).detail}</p>}
+    <button disabled={disabled || !ready} className="light organizer-desk-save">{row.finished?tr(locale,"Confirmar corrección","Confirm correction"):tr(locale,"Guardar resultado","Save result")}</button>
     {!ready && <small className="muted">{tr(locale,"Partido aún no habilitado.","Match not ready yet.")}</small>}
   </form>;
 }
