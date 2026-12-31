@@ -26,4 +26,34 @@ describe("read-only tournament printouts",()=>{
   it("prints legacy reserved rows with temporary codes instead of inventing sporting ids",()=>{const input=fixture();input.workspace.schedule.schedule.push({id:"legacy",categoryId:"s",encounterId:null,courtLabel:"Cancha 4",startAt:t(3),status:"reserved"});const data=buildPrintEvent(input,"es");expect(data.matches.find(m=>m.code.startsWith("R-"))).toMatchObject({sideA:"Cruce por definir",status:"reserved"});expect(data.warnings[0]).toContain("reservas provisionales antiguas");});
   it("prints every code across three formats, escapes untrusted text and warns local",()=>{const data=buildPrintEvent(fixture(),"es");for(const kind of ["schedule","court","desk"] as const){const doc=printDocument(data,{...options,kind});for(const m of data.matches)expect(doc).toContain(m.code);expect(doc).toContain("&lt;script&gt;");expect(doc).not.toContain("<script>");expect(doc).toContain("CAMBIOS SIN PUBLICAR");expect(doc).toContain("DATOS DE PRUEBA");expect(doc).toContain("Revisión publicada 5");expect(doc).toContain("NO JUGAR / WO");}});
   it("honours court and date filters and correct A4 orientation",()=>{const data=buildPrintEvent(fixture(),"es");const doc=printDocument(data,{...options,kind:"court",date:"2027-01-02",court:"Cancha 2"});expect(doc).toContain(data.matches[1]!.code);expect(doc).not.toContain(data.matches[0]!.code);expect(doc).toContain("A4 portrait");expect(doc).toContain("Firma lado A");expect(doc).toContain("Firma lado B");expect(printDocument(data,{...options,kind:"schedule"})).toContain("A4 landscape");});
+  it("lets Chromium fit portrait rows by their actual height, repeating headings without fixed-count chunks",()=>{
+    const data=buildPrintEvent(fixture(),"es");
+    const example=data.matches[1]!;
+    const longName="Alejandra Valentina Fernández de la Cruz / Maximiliano Alejandro Rodríguez Pereira";
+    const matches=Array.from({length:20},(_,i)=>({
+      ...example,key:standardPrintKey("d",i),code:printMatchCode(standardPrintKey("d",i)),
+      day:"2027-01-02",court:"Cancha 2",startAt:t(2)+i*900,
+      sideA:longName,sideB:"María Victoria González de los Santos / Sebastián Nicolás Martínez de Oliveira",
+      bestOf:i===0?3:1,scores:[],
+    }));
+    const expanded={...data,days:["2027-01-02"],matches};
+    const court=printDocument(expanded,{...options,kind:"court"});
+    const desk=printDocument(expanded,{...options,kind:"desk"});
+    for(const doc of [court,desk]){
+      expect(doc.match(/<section class="sheet">/g)).toHaveLength(1);
+      expect(doc).toContain('thead{display:table-header-group');
+      expect(doc).toContain('tfoot{display:table-footer-group');
+      expect(doc).toContain('tr{break-inside:avoid');
+      expect(doc).toContain('class="page-heading"');
+      expect(doc).toContain('class="page-footer"');
+      expect(doc).toContain("Alejandra Valentina Fernández de la Cruz<br>Maximiliano Alejandro Rodríguez Pereira");
+      expect(doc.match(/class="scoreline"/g)).toHaveLength(22);
+      for(const match of matches)expect(doc.split(match.code)).toHaveLength(2);
+    }
+    expect(court.match(/class="match-row"/g)).toHaveLength(20);
+    expect(court.match(/Firma lado A/g)).toHaveLength(20);
+    expect(court.match(/Firma lado B/g)).toHaveLength(20);
+    expect(desk.match(/class="checkbox"/g)).toHaveLength(20);
+  });
+
 });

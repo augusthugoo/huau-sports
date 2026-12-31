@@ -83,3 +83,38 @@
 .huau-console-v3 .dashboard.organizer-operating .organizer-desk-time { margin:0 0 8px; }
 .huau-console-v3 .dashboard.organizer-operating .organizer-score-set input[type="number"] { height:56px; min-height:56px; font-size:24px!important; line-height:1.2; }
 .huau-console-v3 .dashboard.organizer-operating :is(.organizer-day-primary,.organizer-desk-save) { min-height:48px; }
+
+/* Keep codes readable and align all cards within each visual row (one row per
+   group of parallel courts). The score and feedback tracks may grow naturally. */
+.organizer-desk-match-meta { display:flex; flex-wrap:wrap; gap:3px 8px; }
+.organizer-desk-code { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.organizer-desk-cards { align-items:stretch; }
+.organizer-desk-cell { display:flex; min-width:0; }
+.organizer-desk-cell .organizer-day-result-form { flex:1; width:100%; box-sizing:border-box; gap:0; }
+.organizer-desk-cell .organizer-day-score-fields { gap:0; align-content:start; }
+.organizer-desk-cell .organizer-score-sets { display:grid; gap:8px; align-content:start; padding-top:8px; }
+.organizer-desk-cell .organizer-desk-match-header { padding-bottom:10px; min-height:var(--desk-header,0px); box-sizing:border-box; }
+.organizer-desk-cell .organizer-desk-lineup-slot { min-height:var(--desk-lineup,0px); box-sizing:border-box; }
+.organizer-desk-cell .organizer-desk-lineup-slot:not(:empty) { padding-bottom:8px; }
+.organizer-desk-cell .organizer-score-sides { min-height:var(--desk-names,0px); box-sizing:border-box; align-items:start; }
+.organizer-desk-cell .organizer-score-sets { min-height:var(--desk-scores,0px); box-sizing:border-box; }
+.organizer-desk-cell .organizer-desk-feedback { display:flow-root; min-height:var(--desk-feedback,0px); box-sizing:border-box; }
+.organizer-desk-cell .organizer-desk-error { margin:8px 0 0; }
+.huau-console-v3 .dashboard.organizer-operating .organizer-desk-cell .organizer-desk-save { margin-top:12px; min-height:max(48px,var(--desk-save,0px)); }
+.organizer-desk-cell .organizer-desk-note { min-height:var(--desk-note,0px); box-sizing:border-box; }
+.organizer-desk-cell .organizer-desk-note:not(:empty) { padding-top:6px; }
+.huau-console-v3 .dashboard.organizer-operating :is(h1,h2,h3,input,button,select,summary) { scroll-margin-top:calc(var(--player-header,82px) + 12px); }
+
+@supports (grid-template-rows:subgrid) {
+  .organizer-desk-cards { row-gap:0; grid-auto-flow:row; }
+  .organizer-desk-cell { display:grid; grid-template-rows:subgrid; grid-row:span 7; padding-bottom:12px; }
+  .organizer-desk-cell .organizer-day-result-form { display:grid; grid-template-rows:subgrid; grid-row:1 / -1; align-items:start; }
+  .organizer-desk-cell .organizer-desk-match-header { grid-row:1; }
+  .organizer-desk-cell .organizer-desk-lineup-slot { grid-row:2; }
+  .organizer-desk-cell .organizer-day-score-fields { display:grid; grid-template-rows:subgrid; grid-row:3 / span 2; align-items:start; }
+  .organizer-desk-cell .organizer-score-sides { grid-row:1; }
+  .organizer-desk-cell .organizer-score-sets { grid-row:2; }
+  .organizer-desk-cell .organizer-desk-feedback { grid-row:5; }
+  .organizer-desk-cell .organizer-desk-save { grid-row:6; align-self:stretch; }
+  .organizer-desk-cell .organizer-desk-note { grid-row:7; }
+}

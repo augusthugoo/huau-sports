@@ -3,7 +3,7 @@ import { AdminActionNotice } from "./AdminActionNotice";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TeamResultPlayerFields } from "./TeamResultPlayerFields";
 import { teamResultParticipantsFromForm } from "./TeamResultParticipants";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { Locale } from "./i18n";
 import type { TournamentDaySnapshot } from "./TournamentDayEngine";
@@ -281,6 +281,47 @@ function scoreInput(form: FormData, prefix: string, number: number): Array<{ sco
   if (!list.length) throw new Error("RESULT_MISSING_SETS");
   return list;
 }
+const deskAlignSlots = ["header","lineup","names","scores","feedback","save","note"] as const;
+/** Fallback for browsers without CSS subgrid (including older Safari).
+ * Measure only visible cards, per physical grid row, and do not truncate content.
+ */
+function OrganizerDeskCards({items,locale,disabled,onSave}:{items:OrganizerDeskRow[];locale:Locale;disabled:boolean;onSave:(op:OrganizerResultOperation)=>Promise<void>}) {
+  const containerRef=useRef<HTMLDivElement>(null);
+  useLayoutEffect(()=>{
+    const grid=containerRef.current;
+    if(!grid||window.CSS?.supports?.("grid-template-rows","subgrid"))return;
+    let frame=0, disposed=false;
+    const align=()=>{
+      if(!grid.clientWidth)return;
+      const cells=Array.from(grid.children).filter((el):el is HTMLDivElement=>el instanceof HTMLDivElement);
+      for(const cell of cells)for(const slot of deskAlignSlots)cell.style.removeProperty(`--desk-${slot}`);
+      const byTop=new Map<number,HTMLDivElement[]>();
+      for(const cell of cells){
+        const top=Math.round(cell.getBoundingClientRect().top);
+        const row=byTop.get(top)??[];row.push(cell);byTop.set(top,row);
+      }
+      for(const row of byTop.values()){
+        if(row.length<2)continue;
+        const heights=deskAlignSlots.map(slot=>Math.max(0,...row.map(cell=>cell.querySelector(`[data-desk-slot="${slot}"]`)?.getBoundingClientRect().height??0)));
+        for(const cell of row)for(const [i,slot] of deskAlignSlots.entries())cell.style.setProperty(`--desk-${slot}`,`${Math.ceil(heights[i]??0)}px`);
+      }
+    };
+    const schedule=()=>{if(disposed)return;window.cancelAnimationFrame(frame);frame=window.requestAnimationFrame(align);};
+    align();
+    const observer=typeof ResizeObserver!=="undefined"?new ResizeObserver(schedule):null;
+    observer?.observe(grid);
+    window.addEventListener("resize",schedule);
+    grid.closest("details")?.addEventListener("toggle",schedule);
+    // Font loading and a form's inline validation can alter the intrinsic height.
+    const mutation=new MutationObserver(schedule);
+    mutation.observe(grid,{subtree:true,childList:true,characterData:true});
+    void document.fonts?.ready.then(schedule);
+    return ()=>{disposed=true;observer?.disconnect();mutation.disconnect();window.cancelAnimationFrame(frame);window.removeEventListener("resize",schedule);grid.closest("details")?.removeEventListener("toggle",schedule);};
+  },[items]);
+  return <div className="organizer-desk-cards" ref={containerRef}>{items.map(row=><div key={row.key} className="organizer-desk-cell">
+    {row.kind==="standard"?<OrganizerStandardForm match={row.match} locale={locale} disabled={disabled} onSave={onSave} row={row}/>:<OrganizerTeamForm category={row.teamCategory} encounter={row.encounter} match={row.match} locale={locale} disabled={disabled} onSave={onSave} row={row}/>}
+  </div>)}</div>;
+}
 function OrganizerResultsDesk({locale,rows,disabled,onSave}:{locale:Locale;rows:OrganizerDeskRow[];disabled:boolean;onSave:(op:OrganizerResultOperation)=>Promise<void>}) {
   const [query,setQuery]=useState("");
   const [status,setStatus]=useState<"all"|"pending"|"finished">("all");
@@ -288,9 +329,7 @@ function OrganizerResultsDesk({locale,rows,disabled,onSave}:{locale:Locale;rows:
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Math.floor(Date.now()/1000)),60000);return ()=>window.clearInterval(timer);},[]);
   const {current,next,overdue,later,unscheduled,finished}=organizerDeskWaves(rows,now);
   const filtered=searchOrganizerDesk(rows,query,status);
-  const renderRows=(items:OrganizerDeskRow[])=><div className="organizer-desk-cards">{items.map(row=><div key={row.key} className="organizer-desk-cell">
-    {row.kind==="standard"?<OrganizerStandardForm match={row.match} locale={locale} disabled={disabled} onSave={onSave} row={row}/>:<OrganizerTeamForm category={row.teamCategory} encounter={row.encounter} match={row.match} locale={locale} disabled={disabled} onSave={onSave} row={row}/>}
-  </div>)}</div>;
+  const renderRows=(items:OrganizerDeskRow[])=><OrganizerDeskCards items={items} locale={locale} disabled={disabled} onSave={onSave}/>;
   const wave=(title:string,value:typeof current)=><article className="panel organizer-desk-wave"><h3>{title}</h3>{value?<><p className="organizer-desk-time">{deskTime(value.start,locale)}</p>{renderRows(value.rows)}</>:<p className="muted">{tr(locale,"Sin turno.","No wave.")}</p>}</article>;
   return <section className="organizer-day-stack">
     <div className="organizer-day-tools">
@@ -310,13 +349,13 @@ function OrganizerResultsDesk({locale,rows,disabled,onSave}:{locale:Locale;rows:
 }
 function OrganizerScoreFields({ bestOf, sets, single, locale, sideA, sideB, disabled }: { bestOf: number; sets?: any[]; single?: { scoreA: number | null; scoreB: number | null }; locale:Locale; sideA:string; sideB:string; disabled:boolean }) {
   const count = bestOf === 3 ? 3 : 1;
-  return <div className="organizer-day-score-fields"><div className="organizer-score-sides"><strong>{sideA}</strong><span>vs</span><strong>{sideB}</strong></div>{Array.from({length: count}, (_,i) => {
+  return <div className="organizer-day-score-fields"><div className="organizer-score-sides" data-desk-slot="names"><strong>{sideA}</strong><span>vs</span><strong>{sideB}</strong></div><div className="organizer-score-sets" data-desk-slot="scores">{Array.from({length: count}, (_,i) => {
     const set = sets?.[i] ?? (i===0 && single ? single : null);
     return <div className="organizer-score-set" key={i}><small>{count===1?tr(locale,"Marcador","Score"):`Set ${i+1}`}</small><div><input aria-label={`${sideA} · set ${i+1}`} name={`score-a-${i}`} type="number" disabled={disabled} inputMode="numeric" min="0" max="999" step="1" defaultValue={set?.scoreA ?? ""} /><span>—</span><input aria-label={`${sideB} · set ${i+1}`} name={`score-b-${i}`} type="number" disabled={disabled} inputMode="numeric" min="0" max="999" step="1" defaultValue={set?.scoreB ?? ""} /></div></div>;
-  })}</div>;
+  })}</div></div>;
 }
 function DeskMatchHeader({row,locale}:{row:OrganizerDeskRow;locale:Locale}){
-  return <div className="organizer-desk-match-header"><div><strong>{row.court||tr(locale,"Sin cancha","Unassigned court")}</strong><span className="pill">{row.finished?tr(locale,"Terminado","Finished"):tr(locale,"Pendiente","Pending")}</span></div><small>{deskTime(row.start,locale)} · {row.code}</small><small>{row.category} · {text(row.match.groupName??row.match.roundLabel??row.encounter?.roundLabel??row.match.stage)}{row.kind==="team"?` · ${text(row.match.rubberKey)}`:""}</small></div>;
+  return <div className="organizer-desk-match-header" data-desk-slot="header"><div><strong>{row.court||tr(locale,"Sin cancha","Unassigned court")}</strong><span className="pill">{row.finished?tr(locale,"Terminado","Finished"):tr(locale,"Pendiente","Pending")}</span></div><small className="organizer-desk-match-meta"><span>{deskTime(row.start,locale)}</span><span className="organizer-desk-code">{row.code}</span></small><small>{row.category} · {text(row.match.groupName??row.match.roundLabel??row.encounter?.roundLabel??row.match.stage)}{row.kind==="team"?` · ${text(row.match.rubberKey)}`:""}</small></div>;
 }
 function OrganizerStandardForm({ match, locale, disabled, onSave,row }: { match: any; locale: Locale; disabled: boolean; row:OrganizerDeskRow; onSave: (op: OrganizerResultOperation) => Promise<void> }) {
   const [error, setError] = useState("");
@@ -333,9 +372,11 @@ function OrganizerStandardForm({ match, locale, disabled, onSave,row }: { match:
   };
   return <form className="panel organizer-day-result-form" onSubmit={save}>
     <DeskMatchHeader row={row} locale={locale}/>
+    <div className="organizer-desk-lineup-slot" data-desk-slot="lineup"/>
     <OrganizerScoreFields key={`${text(match.encounterId)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} locale={locale} sideA={text(match.sideA)} sideB={text(match.sideB)} disabled={disabled} {...(bestOf === 3 ? { sets: rows(match.sets) } : { single: { scoreA: match.scoreA ?? null, scoreB: match.scoreB ?? null } })}/>
-    {error&&<p className="organizer-desk-error" role="alert">{noticeContent(locale,"error",error).detail}</p>}
-    <button disabled={disabled} className="light organizer-desk-save">{row.finished?tr(locale,"Confirmar corrección","Confirm correction"):tr(locale,"Guardar resultado","Save result")}</button>
+    <div className="organizer-desk-feedback" data-desk-slot="feedback">{error&&<p className="organizer-desk-error" role="alert">{noticeContent(locale,"error",error).detail}</p>}</div>
+    <button disabled={disabled} className="light organizer-desk-save" data-desk-slot="save">{row.finished?tr(locale,"Confirmar corrección","Confirm correction"):tr(locale,"Guardar resultado","Save result")}</button>
+    <div className="organizer-desk-note" data-desk-slot="note"/>
   </form>;
 }
 function OrganizerTeamForm({ category, encounter, match, locale, disabled, onSave,row }: { category:any; encounter:any; match:any; locale:Locale; disabled:boolean; row:OrganizerDeskRow; onSave:(op:OrganizerResultOperation)=>Promise<void> }) {
@@ -351,10 +392,10 @@ function OrganizerTeamForm({ category, encounter, match, locale, disabled, onSav
   };
   return <form className="panel organizer-day-result-form" onSubmit={save}>
     <DeskMatchHeader row={row} locale={locale}/>
-    <fieldset disabled={disabled || !ready} className="organizer-desk-lineup"><TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match}/></fieldset>
+    <div className="organizer-desk-lineup-slot" data-desk-slot="lineup"><fieldset disabled={disabled || !ready} className="organizer-desk-lineup"><TeamResultPlayerFields locale={locale} category={category} encounter={encounter} match={match}/></fieldset></div>
     <OrganizerScoreFields key={`${text(match.id)}:${text(match.scoreA)}:${text(match.scoreB)}:${JSON.stringify(rows(match.sets))}`} bestOf={bestOf} locale={locale} sideA={text(encounter.sideA)} sideB={text(encounter.sideB)} disabled={disabled || !ready} sets={rows(match.sets)}/>
-    {error&&<p className="organizer-desk-error" role="alert">{noticeContent(locale,"error",error).detail}</p>}
-    <button disabled={disabled || !ready} className="light organizer-desk-save">{row.finished?tr(locale,"Confirmar corrección","Confirm correction"):tr(locale,"Guardar resultado","Save result")}</button>
-    {!ready && <small className="muted">{tr(locale,"Partido aún no habilitado.","Match not ready yet.")}</small>}
+    <div className="organizer-desk-feedback" data-desk-slot="feedback">{error&&<p className="organizer-desk-error" role="alert">{noticeContent(locale,"error",error).detail}</p>}</div>
+    <button disabled={disabled || !ready} className="light organizer-desk-save" data-desk-slot="save">{row.finished?tr(locale,"Confirmar corrección","Confirm correction"):tr(locale,"Guardar resultado","Save result")}</button>
+    <div className="organizer-desk-note" data-desk-slot="note">{!ready && <small className="muted">{tr(locale,"Partido aún no habilitado.","Match not ready yet.")}</small>}</div>
   </form>;
 }
